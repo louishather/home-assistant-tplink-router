@@ -10,6 +10,10 @@
           "scan_interval": "Scan interval for updates in seconds",
           "scan_retries": "Number of attempts for each data update",
           "scan_backoff": "Seconds between retries",
+          "failure_cooldown": "Seconds to wait after a failed update before logging in again (0 = off)",
+          "slow_scan_interval": "Seconds between reads of everything except connected devices (reservations, leases, LED, ports...; 0 = every update)",
+          "hold_session": "Stay logged in between updates (fewer logins; logging in to the router's web page pauses Home Assistant)",
+          "yield_minutes": "Minutes to leave the router alone after another login takes over (held login only)",
           "scan_pause": "Minutes before data fetching re-enables automatically (0 = never)",
           "offline_timeout": "Seconds a missing device stays 'home' before going offline (0 = immediate)",
           "verify_ssl": "Verify SSL for https connection"
@@ -22,6 +26,7 @@
           "support_tracker": "Include device trackers (disable for non-access-point routers to avoid duplicates)",
           "tracker_as_device": "Nest each tracked client under the router device (off by default; clients always get a device linked by MAC)",
           "support_dhcp_reservations": "Include DHCP reservations sensor and add/delete services",
+          "support_dhcp_leases": "Include DHCP leases sensor",
           "support_serving_cells": "Include LTE serving cells sensors"
         }
       }
@@ -38,6 +43,10 @@
           "scan_interval": "Scan interval for updates in seconds",
           "scan_retries": "Number of attempts for each data update",
           "scan_backoff": "Seconds between retries",
+          "failure_cooldown": "Seconds to wait after a failed update before logging in again (0 = off)",
+          "slow_scan_interval": "Seconds between reads of everything except connected devices (reservations, leases, LED, ports...; 0 = every update)",
+          "hold_session": "Stay logged in between updates (fewer logins; logging in to the router's web page pauses Home Assistant)",
+          "yield_minutes": "Minutes to leave the router alone after another login takes over (held login only)",
           "scan_pause": "Minutes before data fetching re-enables automatically (0 = never)",
           "offline_timeout": "Seconds a missing device stays 'home' before going offline (0 = immediate)",
           "verify_ssl": "Verify SSL for https connection",
@@ -45,6 +54,7 @@
           "support_tracker": "Include device trackers (disable for non-access-point routers to avoid duplicates)",
           "tracker_as_device": "Nest each tracked client under the router device (off by default; clients always get a device linked by MAC)",
           "support_dhcp_reservations": "Include DHCP reservations sensor and add/delete services",
+          "support_dhcp_leases": "Include DHCP leases sensor",
           "support_serving_cells": "Include LTE serving cells sensors"
         }
       }

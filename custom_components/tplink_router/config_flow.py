@@ -8,11 +8,15 @@ from homeassistant.data_entry_flow import AbortFlow, FlowResult
 from .const import (
     DOMAIN, DEFAULT_USER, DEFAULT_HOST, CONF_CLIENT_CLASS,
     CONF_SUPPORT_VPN, CONF_SUPPORT_TRACKER, CONF_TRACKER_AS_DEVICE,
-    CONF_SUPPORT_DHCP_RESERVATIONS, CONF_SUPPORT_SERVING_CELLS,
+    CONF_SUPPORT_DHCP_RESERVATIONS, CONF_SUPPORT_DHCP_LEASES, CONF_SUPPORT_SERVING_CELLS,
     CONF_SCAN_RETRIES, CONF_SCAN_BACKOFF,
     CONF_SCAN_PAUSE, CONF_OFFLINE_TIMEOUT, DEFAULT_SCAN_RETRIES, DEFAULT_SCAN_BACKOFF,
     DEFAULT_SCAN_PAUSE, DEFAULT_OFFLINE_TIMEOUT, MAX_SCAN_RETRIES, MAX_SCAN_BACKOFF,
     MAX_SCAN_PAUSE, MAX_OFFLINE_TIMEOUT,
+    CONF_FAILURE_COOLDOWN, DEFAULT_FAILURE_COOLDOWN, MAX_FAILURE_COOLDOWN,
+    CONF_SLOW_SCAN_INTERVAL, DEFAULT_SLOW_SCAN_INTERVAL, MAX_SLOW_SCAN_INTERVAL,
+    CONF_HOLD_SESSION, DEFAULT_HOLD_SESSION, CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES,
+    MAX_YIELD_MINUTES,
 )
 from .coordinator import TPLinkRouterCoordinator
 from homeassistant.const import (
@@ -32,6 +36,18 @@ SCAN_RETRIES_SCHEMA = vol.All(
 SCAN_BACKOFF_SCHEMA = vol.All(
     cv.positive_float,
     vol.Range(min=0.1, max=MAX_SCAN_BACKOFF),
+)
+FAILURE_COOLDOWN_SCHEMA = vol.All(
+    vol.Coerce(int),
+    vol.Range(min=0, max=MAX_FAILURE_COOLDOWN),
+)
+SLOW_SCAN_INTERVAL_SCHEMA = vol.All(
+    vol.Coerce(int),
+    vol.Range(min=0, max=MAX_SLOW_SCAN_INTERVAL),
+)
+YIELD_MINUTES_SCHEMA = vol.All(
+    vol.Coerce(int),
+    vol.Range(min=0, max=MAX_YIELD_MINUTES),
 )
 SCAN_PAUSE_SCHEMA = vol.All(
     vol.Coerce(int),
@@ -65,6 +81,22 @@ def _user_schema(data: dict[str, Any] | None = None) -> vol.Schema:
                 CONF_SCAN_BACKOFF,
                 default=data.get(CONF_SCAN_BACKOFF, DEFAULT_SCAN_BACKOFF),
             ): SCAN_BACKOFF_SCHEMA,
+            vol.Optional(
+                CONF_FAILURE_COOLDOWN,
+                default=data.get(CONF_FAILURE_COOLDOWN, DEFAULT_FAILURE_COOLDOWN),
+            ): FAILURE_COOLDOWN_SCHEMA,
+            vol.Optional(
+                CONF_SLOW_SCAN_INTERVAL,
+                default=data.get(CONF_SLOW_SCAN_INTERVAL, DEFAULT_SLOW_SCAN_INTERVAL),
+            ): SLOW_SCAN_INTERVAL_SCHEMA,
+            vol.Optional(
+                CONF_HOLD_SESSION,
+                default=data.get(CONF_HOLD_SESSION, DEFAULT_HOLD_SESSION),
+            ): cv.boolean,
+            vol.Optional(
+                CONF_YIELD_MINUTES,
+                default=data.get(CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES),
+            ): YIELD_MINUTES_SCHEMA,
             vol.Optional(
                 CONF_SCAN_PAUSE,
                 default=data.get(CONF_SCAN_PAUSE, DEFAULT_SCAN_PAUSE),
@@ -152,6 +184,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         default=self.data_initial.get(CONF_SUPPORT_DHCP_RESERVATIONS, True),
                     ): cv.boolean,
                     vol.Required(
+                        CONF_SUPPORT_DHCP_LEASES,
+                        default=self.data_initial.get(CONF_SUPPORT_DHCP_LEASES, True),
+                    ): cv.boolean,
+                    vol.Required(
                         CONF_SUPPORT_SERVING_CELLS,
                         default=self.data_initial.get(CONF_SUPPORT_SERVING_CELLS, False),
                     ): cv.boolean,
@@ -209,6 +245,22 @@ class OptionsFlow(config_entries.OptionsFlowWithConfigEntry):
                     default=data.get(CONF_SCAN_BACKOFF, DEFAULT_SCAN_BACKOFF),
                 ): SCAN_BACKOFF_SCHEMA,
                 vol.Optional(
+                    CONF_FAILURE_COOLDOWN,
+                    default=data.get(CONF_FAILURE_COOLDOWN, DEFAULT_FAILURE_COOLDOWN),
+                ): FAILURE_COOLDOWN_SCHEMA,
+                vol.Optional(
+                    CONF_SLOW_SCAN_INTERVAL,
+                    default=data.get(CONF_SLOW_SCAN_INTERVAL, DEFAULT_SLOW_SCAN_INTERVAL),
+                ): SLOW_SCAN_INTERVAL_SCHEMA,
+                vol.Optional(
+                    CONF_HOLD_SESSION,
+                    default=data.get(CONF_HOLD_SESSION, DEFAULT_HOLD_SESSION),
+                ): cv.boolean,
+                vol.Optional(
+                    CONF_YIELD_MINUTES,
+                    default=data.get(CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES),
+                ): YIELD_MINUTES_SCHEMA,
+                vol.Optional(
                     CONF_SCAN_PAUSE,
                     default=data.get(CONF_SCAN_PAUSE, DEFAULT_SCAN_PAUSE),
                 ): SCAN_PAUSE_SCHEMA,
@@ -225,6 +277,10 @@ class OptionsFlow(config_entries.OptionsFlowWithConfigEntry):
                 vol.Required(
                     CONF_SUPPORT_DHCP_RESERVATIONS,
                     default=data.get(CONF_SUPPORT_DHCP_RESERVATIONS, True),
+                ): cv.boolean,
+                vol.Required(
+                    CONF_SUPPORT_DHCP_LEASES,
+                    default=data.get(CONF_SUPPORT_DHCP_LEASES, True),
                 ): cv.boolean,
                 vol.Required(
                     CONF_SUPPORT_SERVING_CELLS,

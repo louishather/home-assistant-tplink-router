@@ -23,6 +23,10 @@ from tplinkrouterc6u import (
     RouterPortStatus,
     IPv4Reservation,
 )
+try:
+    from tplinkrouterc6u import IPv4DHCPLease
+except ImportError:  # pragma: no cover - older tplinkrouterc6u without DHCP leases
+    IPv4DHCPLease = Any  # type: ignore[misc, assignment]
 
 try:
     from tplinkrouterc6u import MeshNode
@@ -35,13 +39,20 @@ except ImportError:  # pragma: no cover - older tplinkrouterc6u without Access C
     BlockedDevice = Any  # type: ignore[misc, assignment]
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from .const import (
     DOMAIN,
     DEFAULT_NAME,
     DEFAULT_SCAN_PAUSE,
     DEFAULT_OFFLINE_TIMEOUT,
 )
-from .utils import safe_call, is_retryable_error
+from homeassistant.exceptions import HomeAssistantError
+from tplinkrouterc6u import ClientError as RouterResponseError
+from .utils import safe_call, is_retryable_error, _is_network_error
+
+
+class SessionTakenOver(Exception):
+    """Fork: the held login stopped working, most likely because someone else logged in."""
 
 
 def supports_led_control(router: AbstractRouter) -> bool:
@@ -102,17 +113,32 @@ def collect_status(
         access_control: AccessControlStatus | None = None,
         blocked_devices: list[BlockedDevice] | None = None,
         poll_access_control_status: bool = True,
+        dhcp_leases: list[IPv4DHCPLease] | None = None,
+        slow: bool = True,
 ) -> tuple[Status, LTEStatus | None, list[ServingCell] | None, VPNStatus | None,
            VpnClientStatus | None, list[PortStatus | RouterPortStatus] | None, list[SMS] | None,
            list[IPv4Reservation] | None, list[MeshNode] | None, bool | None,
-           AccessControlStatus | None, list[BlockedDevice] | None]:
-    """Gather all status data from the router; a failing SMS fetch must not break the update."""
+           AccessControlStatus | None, list[BlockedDevice] | None, list[IPv4DHCPLease] | None]:
+    """Gather all status data from the router; a failing SMS fetch must not break the update.
+
+    Fork: with slow=False only status/clients, LTE and SMS are read; everything else is passed
+    back unchanged (the slow poll interval reads it).
+    """
     status = router.get_status()
     sms_list = None
     if lte_status is not None:
         lte_status = router.get_lte_status()
     if serving_cells is not None:
         serving_cells = router.get_lte_serving_cells()
+    if not slow:
+        sms_list = None
+        if hasattr(router, "get_sms") and lte_status is not None:
+            sms_list = safe_call(router.get_sms, logger, "fetch SMS")
+        return (
+            status, lte_status, serving_cells, vpn_server_status, vpn_client_status, port_status,
+            sms_list, reservations, mesh_nodes, led_status, access_control, blocked_devices,
+            dhcp_leases,
+        )
     if vpn_server_status is not None:
         vpn_server_status = router.get_vpn_status()
     if vpn_client_status is not None:
@@ -125,6 +151,11 @@ def collect_status(
         sms_list = safe_call(router.get_sms, logger, "fetch SMS")
     if reservations is not None:
         reservations = safe_call(router.get_ipv4_reservations, logger, "fetch IPv4 reservations")
+    # Keep the last known leases when one poll fails; None (disabled/unsupported) is never asked for.
+    if dhcp_leases is not None:
+        dhcp_leases = safe_call(
+            router.get_ipv4_dhcp_leases, logger, "fetch IPv4 DHCP leases", default=dhcp_leases
+        )
     if led_status is not None:
         led_status = safe_call(
             router.led_status, logger, "fetch LED status", level=logging.DEBUG
@@ -154,6 +185,7 @@ def collect_status(
         led_status,
         access_control,
         blocked_devices,
+        dhcp_leases,
     )
 
 
@@ -176,12 +208,17 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
             backoff_seconds: float = 1.0,
             scan_pause_minutes: int = DEFAULT_SCAN_PAUSE,
             offline_timeout_seconds: int = DEFAULT_OFFLINE_TIMEOUT,
+            failure_cooldown_seconds: int = 0,
+            slow_scan_interval_seconds: int = 0,
+            hold_session: bool = False,
+            yield_minutes: int = 3,
             reservations: list[IPv4Reservation] | None = None,
             support_dhcp_reservations: bool = True,
             mesh_nodes: list[MeshNode] | None = None,
             led_status: bool | None = None,
             access_control: AccessControlStatus | None = None,
             blocked_devices: list[BlockedDevice] | None = None,
+            dhcp_leases: list[IPv4DHCPLease] | None = None,
     ) -> None:
         self.router = router
         # ConfigEntry.entry_id (not the flow unique_id / LAN MAC). Used in entity
@@ -196,6 +233,19 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         self.backoff_seconds = backoff_seconds
         self.scan_pause_minutes = scan_pause_minutes
         self.offline_timeout_seconds = offline_timeout_seconds
+        # Fork: after an update fails (all retries used), don't log in again until this time.
+        self.failure_cooldown_seconds = failure_cooldown_seconds
+        self.cooldown_until: datetime | None = None
+        # Fork: read the slow data (everything but status/clients) at most this often; 0 = every poll.
+        self.slow_scan_interval_seconds = slow_scan_interval_seconds
+        self._last_slow_update: datetime | None = None
+        self.slow_refresh_requested = False
+        # Fork: held login. _session_used is when the held session last worked (None = no session).
+        self.hold_session = hold_session
+        self.yield_minutes = yield_minutes
+        self._session_used: datetime | None = None
+        self.yield_until: datetime | None = None
+        self._update_interval_seconds = update_interval
         # list (incl. []) means "ask each poll"; None means the client cannot provide
         # a node list. Setup probes once so entities exist before the first interval.
         self.mesh_nodes: list[MeshNode] | None = mesh_nodes
@@ -219,6 +269,8 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         self.vpn_client_status = vpn_client_status
         self.reservations: list[IPv4Reservation] | None = reservations
         self.support_dhcp_reservations = support_dhcp_reservations
+        # list (incl. []) means "ask each poll"; None means disabled or unsupported.
+        self.dhcp_leases: list[IPv4DHCPLease] | None = dhcp_leases
 
         self.scan_stopped_at: datetime | None = None
         self._last_update_time: datetime | None = None
@@ -255,11 +307,79 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                 # Do not block updates if logout fails.
                 pass
 
-    async def _run_router_request(self, callback: Callable) -> Any:
-        async with self._lock:
-            return await self.hass.async_add_executor_job(
-                TPLinkRouterCoordinator.request, self.router, callback
+    def _session_request(self, callback: Callable) -> Any:
+        """Run callback with a login: per request (default) or a held session (fork option).
+
+        With a held session, a request that fails on a session that worked before (and isn't a
+        network error) raises SessionTakenOver: the router dropped HA's login, which on these
+        single-session routers means someone else logged in. Runs in the executor, under _lock.
+        """
+        if getattr(self, "hold_session", False) is not True:
+            return TPLinkRouterCoordinator.request(self.router, callback)
+        last = self._session_used
+        # A session left idle past a couple of update intervals (pauses, cooldowns) may have timed
+        # out on the router; log in again instead of mistaking that for a takeover.
+        idle_limit = timedelta(seconds=max(60, 2 * int(self._update_interval_seconds or 0)))
+        reused = last is not None and datetime.now() - last <= idle_limit
+        if not reused:
+            self._session_used = None
+            self.router.authorize()
+        try:
+            result = callback()
+        except Exception as error:
+            self._session_used = None
+            # Only the router refusing the request itself (ClientError) counts; library checks
+            # such as "reservation already exists" (plain ClientException) are real errors.
+            if reused and isinstance(error, RouterResponseError) and not _is_network_error(error):
+                raise SessionTakenOver(str(error)) from error
+            raise
+        self._session_used = datetime.now()
+        return result
+
+    def close_session(self) -> None:
+        """Log out of a held session (entry unload). Runs in the executor."""
+        if getattr(self, "_session_used", None) is None:
+            return
+        self._session_used = None
+        try:
+            self.router.logout()
+        except Exception:
+            pass
+
+    def _check_not_yielding(self) -> None:
+        yield_until = getattr(self, "yield_until", None)
+        if yield_until is not None and datetime.now() < yield_until:
+            raise HomeAssistantError(
+                "Someone else is logged in to the router; Home Assistant is leaving it alone until "
+                f"{yield_until:%H:%M:%S}. Try again after that."
             )
+
+    async def _run_router_request(self, callback: Callable) -> Any:
+        self._check_not_yielding()
+        async with self._lock:
+            try:
+                result = await self.hass.async_add_executor_job(self._session_request, callback)
+            except SessionTakenOver as error:
+                minutes = int(getattr(self, "yield_minutes", 0) or 0)
+                if minutes > 0:
+                    self.yield_until = datetime.now() + timedelta(minutes=minutes)
+                raise HomeAssistantError(
+                    "Someone else is logged in to the router; Home Assistant will leave it alone "
+                    f"for {minutes} min. Try again after that."
+                ) from error
+        # Fork: a change may affect slow data (reservations, LED, access control...): re-read it next poll.
+        self.slow_refresh_requested = True
+        return result
+
+    def _slow_due(self) -> bool:
+        interval = int(getattr(self, "slow_scan_interval_seconds", 0) or 0)
+        last = getattr(self, "_last_slow_update", None)
+        return (
+            interval <= 0
+            or last is None
+            or getattr(self, "slow_refresh_requested", False)
+            or datetime.now() - last >= timedelta(seconds=interval)
+        )
 
     async def reboot(self) -> None:
         await self._run_router_request(self.router.reboot)
@@ -361,18 +481,76 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         await self._run_router_request(callback)
 
     async def _async_update_data(self):
-        """Asynchronous update of all data."""
+        """Asynchronous update of all data, waiting out the cooldown after a failed update."""
+        yield_until = getattr(self, "yield_until", None)
+        if yield_until is not None:
+            if datetime.now() < yield_until:
+                raise UpdateFailed(
+                    f"Leaving the router alone until {yield_until:%H:%M:%S}: another login took "
+                    "over the session"
+                )
+            self.yield_until = None
+        cooldown_until = getattr(self, "cooldown_until", None)
+        if cooldown_until is not None:
+            if datetime.now() < cooldown_until:
+                # Keep entities unavailable rather than showing stale data as fresh.
+                raise UpdateFailed(
+                    f"Waiting until {cooldown_until:%H:%M:%S} after a failed update "
+                    "before logging in to the router again"
+                )
+            self.cooldown_until = None
+        try:
+            await self._async_update_data_with_retries()
+        except SessionTakenOver as error:
+            minutes = int(getattr(self, "yield_minutes", 0) or 0)
+            if minutes > 0:
+                self.yield_until = datetime.now() + timedelta(minutes=minutes)
+            self.logger.warning(
+                "TPLink Router %s: another login took over the session; leaving the router alone "
+                "for %s min (%s)",
+                self.router.host,
+                minutes,
+                error,
+            )
+            raise UpdateFailed(
+                f"Another login took over the router session; waiting {minutes} min"
+            ) from error
+        except Exception:
+            cooldown = int(getattr(self, "failure_cooldown_seconds", 0) or 0)
+            if cooldown > 0:
+                self.cooldown_until = datetime.now() + timedelta(seconds=cooldown)
+                self.logger.warning(
+                    "TPLink Router update failed; not polling %s again for %s s",
+                    self.router.host,
+                    cooldown,
+                )
+            raise
+
+    async def _async_update_data_with_retries(self):
+        """One update: authorize, read everything, log out, retrying transient failures."""
         retries = max(1, int(self.retries))
         last_error: Exception | None = None
 
+        slow = self._slow_due()
+
         def update_once():
             # Blacklist every cycle; enable/mode every Nth (get_access_control is 2 reads).
+            if not slow:
+                poll_ac_status = False
+                return self._session_request(
+                    lambda: collect_status(
+                        self.router, self.lte_status, self.serving_cells, self.vpn_server_status,
+                        self.vpn_client_status, self.port_status, self.reservations, self.logger,
+                        self.mesh_nodes, self.led_status, self.access_control, self.blocked_devices,
+                        poll_access_control_status=poll_ac_status,
+                        dhcp_leases=getattr(self, "dhcp_leases", None), slow=False,
+                    ),
+                )
             self._access_control_poll_count += 1
             poll_ac_status = (
                 self._access_control_poll_count % ACCESS_CONTROL_STATUS_POLL_EVERY == 1
             )
-            return TPLinkRouterCoordinator.request(
-                self.router,
+            return self._session_request(
                 lambda: collect_status(
                     self.router,
                     self.lte_status,
@@ -387,6 +565,7 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                     self.access_control,
                     self.blocked_devices,
                     poll_access_control_status=poll_ac_status,
+                    dhcp_leases=getattr(self, "dhcp_leases", None),
                 ),
             )
 
@@ -421,12 +600,18 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                         self.led_status,
                         self.access_control,
                         self.blocked_devices,
+                        self.dhcp_leases,
                     ) = await self.hass.async_add_executor_job(update_once)
 
+                if slow:
+                    self._last_slow_update = datetime.now()
+                    self.slow_refresh_requested = False
                 if sms_list is not None:
                     self._process_sms_list(sms_list)
                 self._last_update_time = datetime.now()
                 return
+            except SessionTakenOver:
+                raise
             except Exception as error:
                 if not is_retryable_error(error):
                     raise

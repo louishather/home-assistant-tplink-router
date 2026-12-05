@@ -69,6 +69,7 @@ Status sensors (client counts, CPU/memory, WAN/LAN addresses, …) are created o
  - WAN IPv4 Address
  - LAN IPv4 Address
  - DHCP Reservations (count; full lease list in attributes — on routers with `get_ipv4_reservations`, when enabled in options)
+- DHCP Leases (count; current leases with MAC, IP, hostname and lease time in attributes, not recorded — on routers with `get_ipv4_dhcp_leases`, when enabled in options)
  - Mesh node backhaul (Deco / EasyMesh with backhaul metrics): signal 2.4/5 GHz, RX/TX rate 2.4/5 GHz, internet status — one diagnostic sensor per reported metric, on the mesh node device from the tracker platform (only when device tracking is enabled)
 
 For LTE Routers
@@ -260,14 +261,19 @@ You may edit configuration data like:
 3. Scan interval
 4. Scan retries (1–10; default 3) — how many times a failed data poll is retried
 5. Scan backoff (0.1–30s; default 1.0) — delay between retries, grows with each attempt
-6. Scan pause (0–1440 minutes; default 20) — how long "Router data fetching" stays off before auto re-enable (`0` = never auto re-enable)
-7. Offline timeout (0–86400 seconds; default 0) — grace period before a missing device tracker goes offline
-8. Verify https
-9. Include support for VPN server/client (enable/disable VPN status polling and related VPN entities)
-10. Include device trackers (disable for non-AP routers to avoid duplicate entries)
-11. Nest each tracked client under the router device (off by default; clients always get a MAC-linked device; disabling later does not remove already-created device cards)
-12. Include DHCP reservations sensor and add/delete services (default on)
-13. Include LTE serving cells sensors (default on; disable to skip probing/polling on routers without this feature)
+6. Wait after a failed update (0–3600s; default 120; fork) — once a poll has failed (after its retries), don't log in again for this long, so a router that has locked out logins can recover. Entities stay unavailable meanwhile; buttons, switches and services still try straight away. `0` = off
+7. Slow poll interval (0–86400s; default 300; fork) — connected devices and router status are read every scan interval; everything else (DHCP reservations and leases, LED, ports, VPN, Access Control, mesh nodes) at most this often, and on the next update after any change made from Home Assistant. `0` = read everything every update
+8. Stay logged in between updates (default off; fork) — log in once and keep the session instead of logging in and out on every update, saving the router the login work. TP-Link routers allow one session, and logging in to the router's web page takes it over; Home Assistant notices on its next update and leaves the router alone (see the next option). Buttons, switches and services use the same session.
+9. Minutes to leave the router alone after another login takes over (0–120; default 3; fork; held login only) — no updates, and actions from Home Assistant are refused, so the web page keeps the session while you change settings. Logging out of the web page doesn't shorten the wait.
+10. Scan pause (0–1440 minutes; default 20) — how long "Router data fetching" stays off before auto re-enable (`0` = never auto re-enable)
+11. Offline timeout (0–86400 seconds; default 0) — grace period before a missing device tracker goes offline
+12. Verify https
+13. Include support for VPN server/client (enable/disable VPN status polling and related VPN entities)
+14. Include device trackers (disable for non-AP routers to avoid duplicate entries)
+15. Nest each tracked client under the router device (off by default; clients always get a MAC-linked device; disabling later does not remove already-created device cards)
+16. Include DHCP reservations sensor and add/delete services (default on)
+17. Include DHCP leases sensor (default on)
+18. Include LTE serving cells sensors (default on; disable to skip probing/polling on routers without this feature)
 
 Transient poll failures (timeouts, dropped connections, session expiry) are retried automatically. Authorization failures (wrong password / HTTP 401) are not retried. A failing SMS mailbox fetch does not fail the whole update.
 An unreachable router during setup fails only that config entry (`Failed to set up`) and does not block other TP-Link Router entries.
@@ -360,7 +366,7 @@ To do that:
 - Deco M9 Plus 1.0
 - Deco M9 Pro
 - Deco P7
-- Deco X20
+- Deco X20 v1.0
 - Deco X50 v1.3
 - Deco X50-5G (1.20, 2.0)
 - Deco X55 1.0
