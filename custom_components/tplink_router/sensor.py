@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from collections.abc import Callable
 from functools import partial
+from operator import attrgetter
 from typing import Any
+from datetime import datetime
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorStateClass,
@@ -10,6 +12,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     PERCENTAGE,
+    SIGNAL_STRENGTH_DECIBELS,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
     UnitOfDataRate,
@@ -19,17 +22,31 @@ from homeassistant.const import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from .const import DOMAIN, CONF_SUPPORT_TRACKER
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo, format_mac
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+import homeassistant.util.dt as dt_util
+from .const import DOMAIN, CONF_SUPPORT_TRACKER
+from .utils import allowlist_macs, mac_allowed
 from .coordinator import TPLinkRouterCoordinator
+from .entity_ids import TPLinkStableObjectIdMixin, stable_object_id
 from .port import find_port_status, update_port_items
 from .mesh import find_mesh_node, mesh_device_info, update_mesh_sensor_items
-from tplinkrouterc6u import Status, LTEStatus, VPNStatus, ServingCell
-try:
-    from tplinkrouterc6u import MeshNode
-except ImportError:  # pragma: no cover - older tplinkrouterc6u without mesh
-    MeshNode = Any  # type: ignore[misc, assignment]
+from .wifi_password import (
+    WIFI_NETWORK_BY_KEY,
+    WifiChangeStore,
+    password_fingerprint,
+    wifi_qr,
+)
+from tplinkrouterc6u import (
+    Status,
+    LTEStatus,
+    VPNStatus,
+    ServingCell,
+    RepeaterStatus,
+    Device,
+    MeshNode,
+)
 
 
 @dataclass
@@ -97,7 +114,7 @@ SENSOR_TYPES = (
         value=lambda status: status.guest_clients_total,
         description=SensorEntityDescription(
             key="guest_wifi_clients_total",
-            name="Total guest wifi clients",
+            translation_key="guest_wifi_clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -106,7 +123,7 @@ SENSOR_TYPES = (
         value=lambda status: status.wifi_clients_total,
         description=SensorEntityDescription(
             key="wifi_clients_total",
-            name="Total main wifi clients",
+            translation_key="wifi_clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -115,7 +132,7 @@ SENSOR_TYPES = (
         value=lambda status: status.wired_total,
         description=SensorEntityDescription(
             key="wired_clients_total",
-            name="Total wired clients",
+            translation_key="wired_clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -124,7 +141,7 @@ SENSOR_TYPES = (
         value=lambda status: status.iot_clients_total,
         description=SensorEntityDescription(
             key="iot_clients_total",
-            name="Total IoT clients",
+            translation_key="iot_clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -133,7 +150,7 @@ SENSOR_TYPES = (
         value=lambda status: status.clients_total,
         description=SensorEntityDescription(
             key="clients_total",
-            name="Total clients",
+            translation_key="clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -144,7 +161,7 @@ SENSOR_TYPES = (
         ),
         description=SensorEntityDescription(
             key="cpu_used",
-            name="CPU used",
+            translation_key="cpu_used",
             icon="mdi:cpu-64-bit",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=PERCENTAGE,
@@ -157,7 +174,7 @@ SENSOR_TYPES = (
         ),
         description=SensorEntityDescription(
             key="memory_used",
-            name="Memory used",
+            translation_key="memory_used",
             icon="mdi:memory",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=PERCENTAGE,
@@ -168,7 +185,7 @@ SENSOR_TYPES = (
         value=lambda status: status.conn_type,
         description=SensorEntityDescription(
             key="conn_type",
-            name="Connection Type",
+            translation_key="conn_type",
             icon="mdi:wan",
         ),
     ),
@@ -176,7 +193,7 @@ SENSOR_TYPES = (
         value=lambda status: status.wan_ipv4_uptime,
         description=SensorEntityDescription(
             key="wan_ipv4_uptime",
-            name="WAN Uptime",
+            translation_key="wan_ipv4_uptime",
             device_class=SensorDeviceClass.DURATION,
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfTime.SECONDS,
@@ -186,7 +203,7 @@ SENSOR_TYPES = (
         value=lambda status: status.wan_ipv4_addr,
         description=SensorEntityDescription(
             key="wan_ipv4_addr",
-            name="WAN IPv4 Address",
+            translation_key="wan_ipv4_addr",
             icon="mdi:wan",
         ),
     ),
@@ -194,7 +211,7 @@ SENSOR_TYPES = (
         value=lambda status: status.lan_ipv4_addr,
         description=SensorEntityDescription(
             key="lan_ipv4_addr",
-            name="LAN IPv4 Address",
+            translation_key="lan_ipv4_addr",
             icon="mdi:lan",
         ),
     ),
@@ -202,7 +219,7 @@ SENSOR_TYPES = (
         value=lambda status: status.wan_ipv6_enabled,
         description=SensorEntityDescription(
             key="wan_ipv6_enabled",
-            name="WAN IPv6 Enabled",
+            translation_key="wan_ipv6_enabled",
             icon="mdi:wan",
         ),
     ),
@@ -210,8 +227,17 @@ SENSOR_TYPES = (
         value=lambda status: status.wan_ipv6_addr,
         description=SensorEntityDescription(
             key="wan_ipv6_addr",
-            name="WAN IPv6 Address",
+            translation_key="wan_ipv6_addr",
             icon="mdi:wan",
+        ),
+    ),
+    TPLinkRouterSensorConfig(
+        value=lambda status: status.internet_status,
+        description=SensorEntityDescription(
+            key="internet_status",
+            translation_key="internet_status",
+            icon="mdi:web",
+            entity_category=EntityCategory.DIAGNOSTIC,
         ),
     ),
 )
@@ -221,7 +247,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.enable,
         description=SensorEntityDescription(
             key="lte_enabled",
-            name="LTE Enabled",
+            translation_key="lte_enabled",
             icon="mdi:sim-outline",
         ),
     ),
@@ -229,7 +255,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.connect_status,
         description=SensorEntityDescription(
             key="lte_connect_status",
-            name="LTE Connection Status",
+            translation_key="lte_connect_status",
             icon="mdi:sim-outline",
         ),
     ),
@@ -237,7 +263,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.network_type,
         description=SensorEntityDescription(
             key="lte_network_type",
-            name="LTE Network Type",
+            translation_key="lte_network_type",
             icon="mdi:sim-outline",
         ),
     ),
@@ -245,7 +271,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.network_type_info,
         description=SensorEntityDescription(
             key="lte_network_type_info",
-            name="LTE Network Type Info",
+            translation_key="lte_network_type_info",
             icon="mdi:sim-outline",
         ),
     ),
@@ -253,7 +279,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.sim_status,
         description=SensorEntityDescription(
             key="lte_sim_status",
-            name="LTE SIM Status",
+            translation_key="lte_sim_status",
             icon="mdi:sim-outline",
         ),
     ),
@@ -261,7 +287,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.sim_status_info,
         description=SensorEntityDescription(
             key="lte_sim_status_info",
-            name="LTE SIM Status Info",
+            translation_key="lte_sim_status_info",
             icon="mdi:sim-outline",
         ),
     ),
@@ -269,7 +295,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.total_statistics,
         description=SensorEntityDescription(
             key="lte_total_statistics",
-            name="LTE Total Statistics",
+            translation_key="lte_total_statistics",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.TOTAL,
             native_unit_of_measurement=UnitOfInformation.BYTES,
@@ -279,7 +305,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.cur_rx_speed,
         description=SensorEntityDescription(
             key="lte_cur_rx_speed",
-            name="LTE Current RX Speed",
+            translation_key="lte_cur_rx_speed",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
@@ -289,7 +315,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.cur_tx_speed,
         description=SensorEntityDescription(
             key="lte_cur_tx_speed",
-            name="LTE Current TX Speed",
+            translation_key="lte_cur_tx_speed",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
@@ -299,7 +325,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.sms_unread_count,
         description=SensorEntityDescription(
             key="lte_sms_unread_count",
-            name="Unread SMS",
+            translation_key="lte_sms_unread_count",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -310,7 +336,7 @@ LTE_SENSOR_TYPES = (
         ),
         description=SensorEntityDescription(
             key="lte_sig_level",
-            name="LTE Signal Level",
+            translation_key="lte_sig_level",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=PERCENTAGE,
@@ -320,7 +346,7 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.rsrp,
         description=SensorEntityDescription(
             key="lte_rsrp",
-            name="LTE RSRP",
+            translation_key="lte_rsrp",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
@@ -330,27 +356,27 @@ LTE_SENSOR_TYPES = (
         value=lambda status: status.rsrq,
         description=SensorEntityDescription(
             key="lte_rsrq",
-            name="LTE RSRQ",
+            translation_key="lte_rsrq",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.MEASUREMENT,
-            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS,
         ),
     ),
     TPLinkRouterLTESensorConfig(
         value=lambda status: 0.1 * status.snr if status.snr is not None else None,
         description=SensorEntityDescription(
             key="lte_snr",
-            name="LTE SNR",
+            translation_key="lte_snr",
             icon="mdi:sim-outline",
             state_class=SensorStateClass.MEASUREMENT,
-            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS,
         ),
     ),
     TPLinkRouterLTESensorConfig(
         value=lambda status: status.isp_name,
         description=SensorEntityDescription(
             key="lte_isp_name",
-            name="LTE ISP Name",
+            translation_key="lte_isp_name",
             icon="mdi:sim-outline",
         ),
     ),
@@ -362,7 +388,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _active_bands(cells),
         description=SensorEntityDescription(
             key="cell_active_bands",
-            name="Active Bands",
+            translation_key="cell_active_bands",
             icon="mdi:antenna",
         ),
     ),
@@ -371,7 +397,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'band'),
         description=SensorEntityDescription(
             key="cell_nr_band",
-            name="NR Band",
+            translation_key="cell_nr_band",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -380,7 +406,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'arfcn'),
         description=SensorEntityDescription(
             key="cell_nr_arfcn",
-            name="NR-ARFCN",
+            translation_key="cell_nr_arfcn",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -389,7 +415,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'downlink_bandwidth'),
         description=SensorEntityDescription(
             key="cell_nr_dl_bandwidth",
-            name="NR DL Bandwidth",
+            translation_key="cell_nr_dl_bandwidth",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
@@ -399,7 +425,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'downlink_frequency'),
         description=SensorEntityDescription(
             key="cell_nr_dl_freq",
-            name="NR DL Frequency",
+            translation_key="cell_nr_dl_freq",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
@@ -409,7 +435,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'downlink_modulation'),
         description=SensorEntityDescription(
             key="cell_nr_dl_mod",
-            name="NR DL Modulation",
+            translation_key="cell_nr_dl_mod",
             icon="mdi:sine-wave",
         ),
     ),
@@ -417,7 +443,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'uplink_modulation'),
         description=SensorEntityDescription(
             key="cell_nr_ul_mod",
-            name="NR UL Modulation",
+            translation_key="cell_nr_ul_mod",
             icon="mdi:sine-wave",
         ),
     ),
@@ -425,7 +451,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'cqi'),
         description=SensorEntityDescription(
             key="cell_nr_cqi",
-            name="NR CQI",
+            translation_key="cell_nr_cqi",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -434,7 +460,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'ri'),
         description=SensorEntityDescription(
             key="cell_nr_ri",
-            name="NR RI",
+            translation_key="cell_nr_ri",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -443,7 +469,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_NR, 'resource_blocks'),
         description=SensorEntityDescription(
             key="cell_nr_num_rbs",
-            name="NR Resource Blocks",
+            translation_key="cell_nr_num_rbs",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -453,7 +479,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE, 'band'),
         description=SensorEntityDescription(
             key="cell_lte_anchor_band",
-            name="LTE Anchor Band",
+            translation_key="cell_lte_anchor_band",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -462,7 +488,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE, 'arfcn'),
         description=SensorEntityDescription(
             key="cell_lte_anchor_arfcn",
-            name="LTE Anchor E-ARFCN",
+            translation_key="cell_lte_anchor_arfcn",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -471,7 +497,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE, 'downlink_bandwidth'),
         description=SensorEntityDescription(
             key="cell_lte_anchor_dl_bandwidth",
-            name="LTE Anchor DL Bandwidth",
+            translation_key="cell_lte_anchor_dl_bandwidth",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
@@ -481,7 +507,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE, 'downlink_frequency'),
         description=SensorEntityDescription(
             key="cell_lte_anchor_dl_freq",
-            name="LTE Anchor DL Frequency",
+            translation_key="cell_lte_anchor_dl_freq",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
@@ -491,7 +517,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE, 'rsrp'),
         description=SensorEntityDescription(
             key="cell_lte_anchor_rsrp",
-            name="LTE Anchor RSRP",
+            translation_key="cell_lte_anchor_rsrp",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
@@ -501,10 +527,10 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE, 'rsrq'),
         description=SensorEntityDescription(
             key="cell_lte_anchor_rsrq",
-            name="LTE Anchor RSRQ",
+            translation_key="cell_lte_anchor_rsrq",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
-            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS,
         ),
     ),
     # LTE CA secondary cell (networkType 7, LTE+)
@@ -512,7 +538,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE_PLUS, 'band'),
         description=SensorEntityDescription(
             key="cell_lte_ca_band",
-            name="LTE CA Band",
+            translation_key="cell_lte_ca_band",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -521,7 +547,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE_PLUS, 'arfcn'),
         description=SensorEntityDescription(
             key="cell_lte_ca_arfcn",
-            name="LTE CA E-ARFCN",
+            translation_key="cell_lte_ca_arfcn",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
         ),
@@ -530,7 +556,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE_PLUS, 'downlink_bandwidth'),
         description=SensorEntityDescription(
             key="cell_lte_ca_dl_bandwidth",
-            name="LTE CA DL Bandwidth",
+            translation_key="cell_lte_ca_dl_bandwidth",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
@@ -540,7 +566,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE_PLUS, 'downlink_frequency'),
         description=SensorEntityDescription(
             key="cell_lte_ca_dl_freq",
-            name="LTE CA DL Frequency",
+            translation_key="cell_lte_ca_dl_freq",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfFrequency.MEGAHERTZ,
@@ -550,7 +576,7 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE_PLUS, 'rsrp'),
         description=SensorEntityDescription(
             key="cell_lte_ca_rsrp",
-            name="LTE CA RSRP",
+            translation_key="cell_lte_ca_rsrp",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
@@ -560,10 +586,10 @@ SERVING_CELL_SENSOR_TYPES = (
         value=lambda cells: _scf(cells, _NT_LTE_PLUS, 'rsrq'),
         description=SensorEntityDescription(
             key="cell_lte_ca_rsrq",
-            name="LTE CA RSRQ",
+            translation_key="cell_lte_ca_rsrq",
             icon="mdi:antenna",
             state_class=SensorStateClass.MEASUREMENT,
-            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS,
         ),
     ),
 )
@@ -573,7 +599,7 @@ VPN_SERVER_SENSOR_TYPES = (
         value=lambda status: status.openvpn_clients_total,
         description=SensorEntityDescription(
             key="openvpn_clients_total",
-            name="Total OpenVPN clients",
+            translation_key="openvpn_clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -582,7 +608,7 @@ VPN_SERVER_SENSOR_TYPES = (
         value=lambda status: status.pptpvpn_clients_total,
         description=SensorEntityDescription(
             key="pptpvpn_clients_total",
-            name="Total PPTP clients",
+            translation_key="pptpvpn_clients_total",
             icon="mdi:account-multiple",
             state_class=SensorStateClass.TOTAL,
         ),
@@ -598,7 +624,7 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.signal_2g,
         description=SensorEntityDescription(
             key="mesh_signal_2g",
-            name="Backhaul signal 2.4GHz",
+            translation_key="mesh_signal_2g",
             device_class=SensorDeviceClass.SIGNAL_STRENGTH,
             native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
             state_class=SensorStateClass.MEASUREMENT,
@@ -609,7 +635,7 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.signal_5g,
         description=SensorEntityDescription(
             key="mesh_signal_5g",
-            name="Backhaul signal 5GHz",
+            translation_key="mesh_signal_5g",
             device_class=SensorDeviceClass.SIGNAL_STRENGTH,
             native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
             state_class=SensorStateClass.MEASUREMENT,
@@ -620,7 +646,7 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.rx_rate_2g,
         description=SensorEntityDescription(
             key="mesh_rx_rate_2g",
-            name="Backhaul RX rate 2.4GHz",
+            translation_key="mesh_rx_rate_2g",
             device_class=SensorDeviceClass.DATA_RATE,
             native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
             state_class=SensorStateClass.MEASUREMENT,
@@ -631,7 +657,7 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.tx_rate_2g,
         description=SensorEntityDescription(
             key="mesh_tx_rate_2g",
-            name="Backhaul TX rate 2.4GHz",
+            translation_key="mesh_tx_rate_2g",
             device_class=SensorDeviceClass.DATA_RATE,
             native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
             state_class=SensorStateClass.MEASUREMENT,
@@ -642,7 +668,7 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.rx_rate_5g,
         description=SensorEntityDescription(
             key="mesh_rx_rate_5g",
-            name="Backhaul RX rate 5GHz",
+            translation_key="mesh_rx_rate_5g",
             device_class=SensorDeviceClass.DATA_RATE,
             native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
             state_class=SensorStateClass.MEASUREMENT,
@@ -653,7 +679,7 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.tx_rate_5g,
         description=SensorEntityDescription(
             key="mesh_tx_rate_5g",
-            name="Backhaul TX rate 5GHz",
+            translation_key="mesh_tx_rate_5g",
             device_class=SensorDeviceClass.DATA_RATE,
             native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
             state_class=SensorStateClass.MEASUREMENT,
@@ -664,12 +690,170 @@ MESH_NODE_SENSOR_TYPES = (
         value=lambda node: node.internet_status,
         description=SensorEntityDescription(
             key="mesh_internet_status",
-            name="Internet status",
+            translation_key="mesh_internet_status",
             icon="mdi:web",
             entity_category=EntityCategory.DIAGNOSTIC,
         ),
     ),
 )
+
+
+# Extender uplink (get_repeater_status). Distinct keys from mesh backhaul (mesh_*).
+REPEATER_SENSOR_TYPES = (
+    *(
+        TPLinkRouterSensorConfigBase[RepeaterStatus](
+            sensor_type="repeater_status",
+            value=attrgetter(f"{direction}_rate_{band}"),
+            description=SensorEntityDescription(
+                key=f"repeater_{band}_{direction}_rate",
+                translation_key=f"repeater_{band}_{direction}_rate",
+                device_class=SensorDeviceClass.DATA_RATE,
+                native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        for band in ("2g", "5g")
+        for direction in ("rx", "tx")
+    ),
+    *(
+        TPLinkRouterSensorConfigBase[RepeaterStatus](
+            sensor_type="repeater_status",
+            value=attrgetter(f"rssi_{band}"),
+            description=SensorEntityDescription(
+                key=f"repeater_{band}_rssi",
+                translation_key=f"repeater_{band}_rssi",
+                device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+                state_class=SensorStateClass.MEASUREMENT,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        for band in ("2g", "5g")
+    ),
+)
+
+# Per-client Wi-Fi link diagnostics when status.devices reports them (any model).
+WIFI_CLIENT_SENSOR_TYPES = (
+    SensorEntityDescription(
+        key="band",
+        translation_key="wifi_client_band",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    *(
+        SensorEntityDescription(
+            key=f"{direction}_rate",
+            translation_key=f"wifi_client_{direction}_rate",
+            device_class=SensorDeviceClass.DATA_RATE,
+            native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
+            state_class=SensorStateClass.MEASUREMENT,
+            entity_category=EntityCategory.DIAGNOSTIC,
+        )
+        for direction in ("rx", "tx")
+    ),
+    SensorEntityDescription(
+        key="signal",
+        translation_key="wifi_client_signal",
+        device_class=SensorDeviceClass.SIGNAL_STRENGTH,
+        native_unit_of_measurement=SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    *(
+        SensorEntityDescription(
+            key=f"packets_{direction}",
+            translation_key=f"wifi_client_packets_{direction}",
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+        )
+        for direction in ("sent", "received")
+    ),
+    SensorEntityDescription(
+        key="online_time",
+        translation_key="wifi_client_online_time",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+)
+
+_WIFI_CLIENT_DIAG_ATTRS = (
+    "signal",
+    "rx_rate",
+    "tx_rate",
+    "packets_sent",
+    "packets_received",
+    "online_time",
+)
+
+
+@callback
+def _update_repeater_sensors(
+    coordinator: TPLinkRouterCoordinator, async_add_entities: AddEntitiesCallback, tracked: set[str]
+) -> None:
+    status = coordinator.repeater_status
+    if status is None:
+        return
+    new_entities = []
+    for config in REPEATER_SENSOR_TYPES:
+        key = config.description.key
+        if key not in tracked and config.value(status) is not None:
+            tracked.add(key)
+            new_entities.append(TPLinkRouterRepeaterSensor(coordinator, config))
+    if new_entities:
+        async_add_entities(new_entities)
+
+
+def _wifi_clients(coordinator: TPLinkRouterCoordinator) -> list[Device]:
+    """Active Wi-Fi clients (have a radio band); wired / inactive are excluded."""
+    return [
+        client
+        for client in coordinator.status.devices
+        if client.macaddr
+        and client.active is not False
+        and client.type.get_band() is not None
+    ]
+
+
+def _wifi_client_value(client: Device, key: str) -> int | float | str | None:
+    if key == "band":
+        return client.type.get_band()
+    value = getattr(client, key, None)
+    if key in ("rx_rate", "tx_rate"):
+        # Same scale as the router / RE web UI: kbit/s → Mbit/s.
+        return round(value / 1000, 3) if value is not None and value >= 0 else None
+    return value
+
+
+def _has_wifi_client_diagnostics(coordinator: TPLinkRouterCoordinator) -> bool:
+    """True when any Wi-Fi client reports link diagnostics (model-agnostic)."""
+    for client in _wifi_clients(coordinator):
+        if any(getattr(client, attr, None) is not None for attr in _WIFI_CLIENT_DIAG_ATTRS):
+            return True
+    return False
+
+
+@callback
+def update_wifi_client_sensors(
+    coordinator: TPLinkRouterCoordinator,
+    async_add_entities: AddEntitiesCallback,
+    tracked: set[tuple[str, str]],
+    allowed: set[str] | None = None,
+) -> None:
+    """Register each per-client diagnostic after the router first reports its metric."""
+    new_entities = []
+    for client in _wifi_clients(coordinator):
+        if not mac_allowed(allowed, client.macaddr):
+            continue
+        mac = format_mac(client.macaddr)
+        for description in WIFI_CLIENT_SENSOR_TYPES:
+            key = (mac, description.key)
+            if key not in tracked and _wifi_client_value(client, description.key) is not None:
+                tracked.add(key)
+                new_entities.append(TPLinkWifiClientSensor(coordinator, client, description))
+    if new_entities:
+        async_add_entities(new_entities)
 
 
 def _status_sensor_types(status) -> tuple[TPLinkRouterSensorConfig, ...]:
@@ -709,19 +893,37 @@ async def async_setup_entry(
 
     tracked: set[int] = set()
     tracked_mesh: set[tuple[str, str]] = set()
-    # Mesh backhaul sensors attach to the node devices that the tracker platform
-    # owns; skip them when trackers are disabled to avoid sparse orphan devices.
-    support_mesh_sensors = entry.data.get(CONF_SUPPORT_TRACKER, True)
+    tracked_repeater: set[str] = set()
+    tracked_wifi_clients: set[tuple[str, str]] = set()
+    wifi_summary_added = False
+    # Mesh / per-client Wi-Fi sensors attach to client devices the tracker owns.
+    support_tracker = entry.data.get(CONF_SUPPORT_TRACKER, True)
 
     @callback
     def coordinator_updated():
+        nonlocal wifi_summary_added
         update_port_items(
             coordinator,
             async_add_entities,
             tracked,
             TPLinkRouterPortLinkSpeedSensor,
         )
-        if support_mesh_sensors:
+        _update_repeater_sensors(coordinator, async_add_entities, tracked_repeater)
+        if _has_wifi_client_diagnostics(coordinator):
+            new_wifi: list[SensorEntity] = []
+            if not wifi_summary_added:
+                new_wifi.append(TPLinkWifiClientsSensor(coordinator))
+                wifi_summary_added = True
+            if support_tracker:
+                update_wifi_client_sensors(
+                    coordinator,
+                    new_wifi.extend,
+                    tracked_wifi_clients,
+                    allowlist_macs(entry.data),
+                )
+            if new_wifi:
+                async_add_entities(new_wifi)
+        if support_tracker:
             for config in MESH_NODE_SENSOR_TYPES:
                 update_mesh_sensor_items(
                     coordinator,
@@ -734,9 +936,32 @@ async def async_setup_entry(
 
     entry.async_on_unload(coordinator.async_add_listener(coordinator_updated))
     coordinator_updated()
+    # None: option off, no get_wifi, or the setup probe raised.
+    if coordinator.wifi_passwords is not None:
+        tracked_wifi_passwords: set[str] = set()
+        wifi_changes = WifiChangeStore(hass, entry.entry_id)
+
+        @callback
+        def wifi_passwords_updated():
+            networks = coordinator.wifi_passwords
+            if not networks:
+                return
+            new = [
+                TPLinkWifiPasswordSensor(coordinator, key, wifi_changes)
+                for key in networks
+                if key not in tracked_wifi_passwords and key in WIFI_NETWORK_BY_KEY
+            ]
+            tracked_wifi_passwords.update(e.network_key for e in new)
+            if new:
+                async_add_entities(new)
+
+        entry.async_on_unload(coordinator.async_add_listener(wifi_passwords_updated))
+        wifi_passwords_updated()
 
 
-class TPLinkRouterSensor(CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity):
+class TPLinkRouterSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
     _attr_has_entity_name = True
 
     def __init__(
@@ -763,7 +988,22 @@ class TPLinkRouterSensor(CoordinatorEntity[TPLinkRouterCoordinator], SensorEntit
         return self.native_value is not None
 
 
-class TPLinkRouterPortLinkSpeedSensor(CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity):
+class TPLinkRouterRepeaterSensor(TPLinkRouterSensor):
+    @property
+    def native_value(self):
+        status = self.coordinator.repeater_status
+        return self.sensor.value(status) if status is not None else None
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success and super().available
+
+
+class TPLinkRouterPortLinkSpeedSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
+    """One per router port; share translation_key ``port_link_speed`` (not unique alone)."""
+
     _attr_has_entity_name = True
 
     def __init__(
@@ -775,9 +1015,11 @@ class TPLinkRouterPortLinkSpeedSensor(CoordinatorEntity[TPLinkRouterCoordinator]
 
         self._port = port
         self._attr_device_info = coordinator.device_info
+        self._attr_translation_placeholders = {"port": str(port)}
+        self._stable_object_id = stable_object_id("port_link_speed", port=port)
         self.entity_description = SensorEntityDescription(
             key=f"port_{port}_link_speed",
-            name=f"Port {port} link speed",
+            translation_key="port_link_speed",
             device_class=SensorDeviceClass.DATA_RATE,
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfDataRate.MEGABITS_PER_SECOND,
@@ -816,7 +1058,9 @@ class TPLinkRouterPortLinkSpeedSensor(CoordinatorEntity[TPLinkRouterCoordinator]
         return super().available and self._current_port_status is not None
 
 
-class TPLinkRouterReservationsSensor(CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity):
+class TPLinkRouterReservationsSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator: TPLinkRouterCoordinator) -> None:
@@ -825,7 +1069,7 @@ class TPLinkRouterReservationsSensor(CoordinatorEntity[TPLinkRouterCoordinator],
         self._attr_unique_id = f"{coordinator.unique_id}_{DOMAIN}_dhcp_reservations"
         self.entity_description = SensorEntityDescription(
             key="dhcp_reservations",
-            name="DHCP Reservations",
+            translation_key="dhcp_reservations",
             icon="mdi:table-network",
             entity_category=EntityCategory.DIAGNOSTIC,
         )
@@ -853,7 +1097,9 @@ class TPLinkRouterReservationsSensor(CoordinatorEntity[TPLinkRouterCoordinator],
         }
 
 
-class TPLinkRouterDHCPLeasesSensor(CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity):
+class TPLinkRouterDHCPLeasesSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
     """Current DHCP leases: count as the state, the lease list as an attribute."""
 
     _attr_has_entity_name = True
@@ -866,7 +1112,7 @@ class TPLinkRouterDHCPLeasesSensor(CoordinatorEntity[TPLinkRouterCoordinator], S
         self._attr_unique_id = f"{coordinator.unique_id}_{DOMAIN}_dhcp_leases"
         self.entity_description = SensorEntityDescription(
             key="dhcp_leases",
-            name="DHCP Leases",
+            translation_key="dhcp_leases",
             icon="mdi:ip-network-outline",
             entity_category=EntityCategory.DIAGNOSTIC,
         )
@@ -892,8 +1138,14 @@ class TPLinkRouterDHCPLeasesSensor(CoordinatorEntity[TPLinkRouterCoordinator], S
         }
 
 
-class TPLinkRouterMeshNodeSensor(CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity):
-    """One backhaul metric of one mesh node, shown on that node's device."""
+
+class TPLinkRouterMeshNodeSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
+    """One backhaul metric of one mesh node, shown on that node's device.
+
+    Mesh nodes share translation keys (e.g. ``mesh_signal_2g``); disambiguate by device.
+    """
 
     _attr_has_entity_name = True
 
@@ -926,3 +1178,226 @@ class TPLinkRouterMeshNodeSensor(CoordinatorEntity[TPLinkRouterCoordinator], Sen
     def available(self) -> bool:
         """Return True if entity is available."""
         return super().available and self._current_node is not None
+
+
+class TPLinkWifiClientsSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
+    """Count of Wi-Fi clients that report a radio band."""
+
+    _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset({"clients"})
+
+    def __init__(self, coordinator: TPLinkRouterCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_device_info = coordinator.device_info
+        self.entity_description = SensorEntityDescription(
+            key="wifi_clients",
+            translation_key="wifi_clients",
+            state_class=SensorStateClass.MEASUREMENT,
+            entity_category=EntityCategory.DIAGNOSTIC,
+        )
+        self._attr_unique_id = f"{coordinator.unique_id}_{DOMAIN}_{self.entity_description.key}"
+
+    @property
+    def native_value(self) -> int:
+        return len(_wifi_clients(self.coordinator))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        clients = sorted(_wifi_clients(self.coordinator), key=lambda client: client.macaddr)
+        return {
+            "clients": [
+                {
+                    "mac": format_mac(client.macaddr),
+                    "ip": client.ipaddr if client.ipaddr != "0.0.0.0" else None,
+                    "name": client.hostname or format_mac(client.macaddr),
+                    **{
+                        description.key: _wifi_client_value(client, description.key)
+                        for description in WIFI_CLIENT_SENSOR_TYPES
+                    },
+                    "ap_name": client.ap_name,
+                }
+                for client in clients
+            ],
+            "rate_unit": UnitOfDataRate.MEGABITS_PER_SECOND,
+        }
+
+
+class TPLinkWifiClientSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
+    """One diagnostic metric for one Wi-Fi client (device is that client)."""
+
+    _attr_has_entity_name = True
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self,
+        coordinator: TPLinkRouterCoordinator,
+        client: Device,
+        description: SensorEntityDescription,
+    ) -> None:
+        super().__init__(coordinator)
+        self._mac = format_mac(client.macaddr)
+        self.entity_description = description
+        self._attr_device_info = DeviceInfo(
+            connections={(CONNECTION_NETWORK_MAC, self._mac)},
+            identifiers={(DOMAIN, self._mac)},
+            name=client.hostname or self._mac,
+            via_device=(DOMAIN, coordinator.unique_id),
+        )
+        self._attr_unique_id = (
+            f"{coordinator.unique_id}_{DOMAIN}_{self._mac}_{description.key}"
+        )
+
+    @property
+    def _current_client(self) -> Device | None:
+        return next(
+            (client for client in _wifi_clients(self.coordinator) if format_mac(client.macaddr) == self._mac),
+            None,
+        )
+
+    @property
+    def native_value(self) -> int | float | str | None:
+        client = self._current_client
+        return _wifi_client_value(client, self.entity_description.key) if client else None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+
+_WIFI_NETWORK_LABELS = {"host": "Main", "guest": "Guest", "iot": "IoT"}
+
+
+class TPLinkWifiPasswordSensor(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
+):
+    """One per Wi-Fi network (main / guest / IoT, per band).
+
+    State is the time the network name or password last changed, so an
+    automation can trigger on it. The name, password and a Wi-Fi QR payload are
+    attributes; password and QR are excluded from the recorder. Not a restore
+    entity on purpose: Home Assistant would persist the attributes, password
+    included, in .storage/core.restore_state and every backup.
+    """
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:wifi-lock"
+    _attr_translation_key = "wifi_password"
+    _unrecorded_attributes = frozenset({"password", "wifi_qr"})
+
+    def __init__(
+        self,
+        coordinator: TPLinkRouterCoordinator,
+        network_key: str,
+        changes: WifiChangeStore | None = None,
+    ) -> None:
+        super().__init__(coordinator)
+        net = WIFI_NETWORK_BY_KEY[network_key]
+        self.network_key = network_key
+        self._changes = changes
+        label = f"{_WIFI_NETWORK_LABELS[net.network]} {net.band}"
+        self._attr_translation_placeholders = {"network": label}
+        self._stable_object_id = stable_object_id("wifi_password", network=label)
+        self._attr_device_info = coordinator.device_info
+        self._attr_unique_id = f"{coordinator.unique_id}_{DOMAIN}_wifi_password_{network_key}"
+        self._seen: tuple[str | None, str | None] | None = None
+        self._changed_at: datetime | None = None
+
+    @property
+    def _network(self) -> dict[str, Any] | None:
+        return (self.coordinator.wifi_passwords or {}).get(self.network_key)
+
+    def _current(self) -> tuple[str | None, str | None] | None:
+        net = self._network
+        return (net.get("ssid"), net.get("password")) if net is not None else None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._changes is not None:
+            await self._changes.async_load()
+        current = self._current()
+        if current is not None:
+            self._seen = current
+            await self._async_first_seen(current)
+
+    async def _async_fingerprint(
+        self, changes: WifiChangeStore, current: tuple[str | None, str | None]
+    ) -> str:
+        return await self.hass.async_add_executor_job(password_fingerprint, changes.salt, *current)
+
+    async def _async_first_seen(self, current: tuple[str | None, str | None]) -> None:
+        """Keep the stored time when name and password match the stored fingerprint."""
+        if self._changes is None:
+            self._changed_at = dt_util.utcnow()
+            return
+        fingerprint = await self._async_fingerprint(self._changes, current)
+        stored, changed_at = self._changes.get(str(self.unique_id))
+        if stored == fingerprint and changed_at is not None:
+            self._changed_at = changed_at
+            return
+        self._changed_at = dt_util.utcnow()
+        self._changes.set(str(self.unique_id), fingerprint, self._changed_at)
+
+    async def _async_store_change(
+        self, current: tuple[str | None, str | None], changed_at: datetime
+    ) -> None:
+        if self._changes is None:
+            return
+        fingerprint = await self._async_fingerprint(self._changes, current)
+        self._changes.set(str(self.unique_id), fingerprint, changed_at)
+
+    def _schedule(self, coro) -> None:
+        """Run a store update, and cancel it when the entity is removed."""
+        task = self.hass.async_create_task(coro)
+        self.async_on_remove(task.cancel)
+
+    async def _async_late_first_seen(self, current: tuple[str | None, str | None]) -> None:
+        await self._async_first_seen(current)
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        current = self._current()
+        if current is not None and current != self._seen:
+            if self._seen is None:
+                # The password was first read after the sensor was added.
+                self._schedule(self._async_late_first_seen(current))
+            else:
+                self._changed_at = dt_util.utcnow()
+                self._schedule(self._async_store_change(current, self._changed_at))
+            self._seen = current
+        super()._handle_coordinator_update()
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._network is not None
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self._changed_at
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        net = self._network
+        if net is None:
+            return None
+        info = WIFI_NETWORK_BY_KEY[self.network_key]
+        return {
+            "ssid": net.get("ssid"),
+            "password": net.get("password"),
+            "wifi_qr": wifi_qr(
+                net.get("ssid") or "",
+                net.get("password"),
+                net.get("hidden"),
+                net.get("encryption"),
+            ),
+            "network": info.network,
+            "band": info.band,
+            "enabled": net.get("enabled"),
+            "hidden": net.get("hidden"),
+        }

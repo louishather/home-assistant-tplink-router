@@ -13,6 +13,7 @@ from tplinkrouterc6u import (
     AbstractRouter,
     Firmware,
     Status,
+    RepeaterStatus,
     Connection,
     LTEStatus,
     SMS,
@@ -22,22 +23,16 @@ from tplinkrouterc6u import (
     PortStatus,
     RouterPortStatus,
     IPv4Reservation,
+    MeshNode,
+    MeshApClients,
+    AccessControlStatus,
+    BlockedDevice,
 )
 try:
     from tplinkrouterc6u import IPv4DHCPLease
 except ImportError:  # pragma: no cover - older tplinkrouterc6u without DHCP leases
     IPv4DHCPLease = Any  # type: ignore[misc, assignment]
-
-try:
-    from tplinkrouterc6u import MeshNode
-except ImportError:  # pragma: no cover - older tplinkrouterc6u without mesh
-    MeshNode = Any  # type: ignore[misc, assignment]
-try:
-    from tplinkrouterc6u import AccessControlStatus, BlockedDevice
-except ImportError:  # pragma: no cover - older tplinkrouterc6u without Access Control
-    AccessControlStatus = Any  # type: ignore[misc, assignment]
-    BlockedDevice = Any  # type: ignore[misc, assignment]
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from .const import (
@@ -49,6 +44,10 @@ from .const import (
 from homeassistant.exceptions import HomeAssistantError
 from tplinkrouterc6u import ClientError as RouterResponseError
 from .utils import safe_call, is_retryable_error, _is_network_error
+from .wifi_password import (
+    WIFI_PASSWORD_POLL_EVERY,
+    collect_wifi_passwords,
+)
 
 
 class SessionTakenOver(Exception):
@@ -99,6 +98,62 @@ def collect_mesh_nodes(router: AbstractRouter, logger: Logger) -> list[MeshNode]
         return []
 
 
+def collect_mesh_clients(
+    router: AbstractRouter, logger: Logger
+) -> list[MeshApClients] | None:
+    """Return EasyMesh AP client lists, or None when this client can never provide them.
+
+    Same None / list contract as collect_mesh_nodes: unsupported (missing method or
+    abstract NotImplementedError) stops polling; a transient failure returns [] so
+    the next cycle retries. Each successful call may hit the router once per AP.
+    """
+    getter = getattr(router, "get_mesh_clients", None)
+    if getter is None:
+        return None
+    try:
+        return getter()
+    except NotImplementedError:
+        return None
+    except Exception:
+        logger.warning("TPLink Router failed to fetch mesh clients", exc_info=True)
+        return []
+
+
+def enrich_status_with_mesh_clients(
+    status: Status, mesh_ap_list: list[MeshApClients] | None
+) -> None:
+    """Copy EasyMesh AP name and client signal onto matching get_status() devices."""
+    if not mesh_ap_list:
+        return
+    devices_by_mac = {device.macaddr: device for device in status.devices}
+    for ap in mesh_ap_list:
+        for client in ap.clients:
+            mesh_client_device = devices_by_mac.get(client.macaddr)
+            if not mesh_client_device:
+                continue
+            mesh_client_device.ap_name = ap.name
+            if client.signal is not None:
+                mesh_client_device.signal = client.signal
+
+
+def collect_repeater_status(
+    router: AbstractRouter,
+    logger: Logger,
+    default: RepeaterStatus | None = None,
+) -> RepeaterStatus | None:
+    """Read extender backhaul; keep *default* when a transient poll fails."""
+    getter = getattr(router, "get_repeater_status", None)
+    if getter is None:
+        return None
+    return safe_call(
+        getter,
+        logger,
+        "fetch repeater backhaul",
+        default=default,
+        level=logging.DEBUG,
+    )
+
+
 def collect_status(
         router: AbstractRouter,
         lte_status: LTEStatus | None,
@@ -109,16 +164,19 @@ def collect_status(
         reservations: list[IPv4Reservation] | None,
         logger: Logger,
         mesh_nodes: list[MeshNode] | None = None,
+        mesh_ap_list: list[MeshApClients] | None = None,
         led_status: bool | None = None,
         access_control: AccessControlStatus | None = None,
         blocked_devices: list[BlockedDevice] | None = None,
         poll_access_control_status: bool = True,
+        repeater_status: RepeaterStatus | None = None,
         dhcp_leases: list[IPv4DHCPLease] | None = None,
         slow: bool = True,
 ) -> tuple[Status, LTEStatus | None, list[ServingCell] | None, VPNStatus | None,
            VpnClientStatus | None, list[PortStatus | RouterPortStatus] | None, list[SMS] | None,
-           list[IPv4Reservation] | None, list[MeshNode] | None, bool | None,
-           AccessControlStatus | None, list[BlockedDevice] | None, list[IPv4DHCPLease] | None]:
+           list[IPv4Reservation] | None, list[MeshNode] | None, list[MeshApClients] | None, bool | None,
+           AccessControlStatus | None, list[BlockedDevice] | None, list[IPv4DHCPLease] | None,
+           RepeaterStatus | None]:
     """Gather all status data from the router; a failing SMS fetch must not break the update.
 
     Fork: with slow=False only status/clients, LTE and SMS are read; everything else is passed
@@ -134,10 +192,13 @@ def collect_status(
         sms_list = None
         if hasattr(router, "get_sms") and lte_status is not None:
             sms_list = safe_call(router.get_sms, logger, "fetch SMS")
+        # Fork: mesh clients are slow data; keep ap_name/signal from the last read on fresh status.
+        if mesh_ap_list:
+            enrich_status_with_mesh_clients(status, mesh_ap_list)
         return (
             status, lte_status, serving_cells, vpn_server_status, vpn_client_status, port_status,
-            sms_list, reservations, mesh_nodes, led_status, access_control, blocked_devices,
-            dhcp_leases,
+            sms_list, reservations, mesh_nodes, mesh_ap_list, led_status, access_control,
+            blocked_devices, dhcp_leases, repeater_status,
         )
     if vpn_server_status is not None:
         vpn_server_status = router.get_vpn_status()
@@ -147,6 +208,11 @@ def collect_status(
         port_status = router.get_port_status()
     if mesh_nodes is not None:
         mesh_nodes = collect_mesh_nodes(router, logger)
+    # Independent of mesh_nodes: tplinkrouterc6u 5.44+ no longer fills ap_name/signal
+    # in get_status(); merge from get_mesh_clients when the user opted in at setup.
+    if mesh_ap_list is not None:
+        mesh_ap_list = collect_mesh_clients(router, logger)
+        enrich_status_with_mesh_clients(status, mesh_ap_list)
     if hasattr(router, "get_sms") and lte_status is not None:
         sms_list = safe_call(router.get_sms, logger, "fetch SMS")
     if reservations is not None:
@@ -172,6 +238,9 @@ def collect_status(
         blocked_devices = safe_call(
             router.get_blocked_devices, logger, "fetch blocked devices", default=blocked_devices
         )
+    repeater_status = collect_repeater_status(
+        router, logger, default=repeater_status
+    )
     return (
         status,
         lte_status,
@@ -182,10 +251,12 @@ def collect_status(
         sms_list,
         reservations,
         mesh_nodes,
+        mesh_ap_list,
         led_status,
         access_control,
         blocked_devices,
         dhcp_leases,
+        repeater_status,
     )
 
 
@@ -215,10 +286,14 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
             reservations: list[IPv4Reservation] | None = None,
             support_dhcp_reservations: bool = True,
             mesh_nodes: list[MeshNode] | None = None,
+            mesh_ap_list: list[MeshApClients] | None = None,
             led_status: bool | None = None,
             access_control: AccessControlStatus | None = None,
             blocked_devices: list[BlockedDevice] | None = None,
             dhcp_leases: list[IPv4DHCPLease] | None = None,
+            repeater_status: RepeaterStatus | None = None,
+            wifi_passwords: dict[str, dict[str, Any]] | None = None,
+            wifi_password_unsupported: set[str] | None = None,
     ) -> None:
         self.router = router
         # ConfigEntry.entry_id (not the flow unique_id / LAN MAC). Used in entity
@@ -249,21 +324,35 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         # list (incl. []) means "ask each poll"; None means the client cannot provide
         # a node list. Setup probes once so entities exist before the first interval.
         self.mesh_nodes: list[MeshNode] | None = mesh_nodes
+        # Same None/list contract for optional EasyMesh client enrichment (ap_name/signal).
+        self.mesh_ap_list: list[MeshApClients] | None = mesh_ap_list
+        # None when the client has no repeater API; otherwise last successful reading.
+        self.repeater_status = repeater_status
         self.led_status: bool | None = led_status
         # None means the client has no Access Control support (no entities, no polling).
         self.access_control: AccessControlStatus | None = access_control
         self.blocked_devices: list[BlockedDevice] | None = blocked_devices
         self._access_control_poll_count = 0
-        self.device_info = DeviceInfo(
-            configuration_url=router.host,
-            connections={(CONNECTION_NETWORK_MAC, self.status.lan_macaddr)},
-            identifiers={(DOMAIN, self.status.lan_macaddr)},
-            manufacturer="TPLink",
-            model=firmware.model,
-            name=DEFAULT_NAME,
-            sw_version=firmware.firmware_version,
-            hw_version=firmware.hardware_version,
-        )
+        # Opt-in probe from setup. None: option off, no get_wifi, or the probe
+        # raised — do not poll and do not add sensors. A dict (even empty) keeps
+        # polling. Keys in _wifi_password_unsupported raised before any successful
+        # read and are not called again.
+        self.wifi_passwords = wifi_passwords
+        self._wifi_password_unsupported: set[str] = set(wifi_password_unsupported or ())
+        self._wifi_password_poll_count = 0
+        # Plain keyword arguments to register the device at setup: reading a
+        # DeviceInfo as a dict is deprecated since it became a dataclass.
+        self.device_info_kwargs: dict[str, Any] = {
+            "configuration_url": router.host,
+            "connections": {(CONNECTION_NETWORK_MAC, self.status.lan_macaddr)},
+            "identifiers": {(DOMAIN, self.status.lan_macaddr)},
+            "manufacturer": "TPLink",
+            "model": firmware.model,
+            "name": DEFAULT_NAME,
+            "sw_version": firmware.firmware_version,
+            "hw_version": firmware.hardware_version,
+        }
+        self.device_info = DeviceInfo(**self.device_info_kwargs)
 
         self.vpn_server_status = vpn_server_status
         self.vpn_client_status = vpn_client_status
@@ -273,10 +362,15 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         self.dhcp_leases: list[IPv4DHCPLease] | None = dhcp_leases
 
         self.scan_stopped_at: datetime | None = None
+        # Cancels the reload scheduled after a client device was deleted.
+        self.removal_reload_unsub: CALLBACK_TYPE | None = None
         self._last_update_time: datetime | None = None
         self._sms_hashes: set[str] = set()
         self.new_sms: list[SMS] = []
         self._lock = asyncio.Lock()
+        # Set by async_stop() on unload/reload so in-flight polls skip new
+        # authorize/request cycles and retries instead of blocking shutdown.
+        self._shutting_down = False
 
         super().__init__(
             hass,
@@ -284,6 +378,14 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
             name=DOMAIN,
             update_interval=timedelta(seconds=update_interval),
         )
+
+    def _should_stop_polling(self) -> bool:
+        return self._shutting_down or bool(getattr(self.hass, "is_stopping", False))
+
+    async def async_stop(self) -> None:
+        """Stop scheduled polls and skip further router requests (unload/reload)."""
+        self._shutting_down = True
+        await self.async_shutdown()
 
     @staticmethod
     async def get_client(hass: HomeAssistant, host: str, password: str, username: str, logger: Logger,
@@ -532,8 +634,11 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         last_error: Exception | None = None
 
         slow = self._slow_due()
+        # Count a password poll once per update, not once per retry.
+        wifi_poll_counted = False
 
         def update_once():
+            nonlocal wifi_poll_counted
             # Blacklist every cycle; enable/mode every Nth (get_access_control is 2 reads).
             if not slow:
                 poll_ac_status = False
@@ -541,8 +646,9 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                     lambda: collect_status(
                         self.router, self.lte_status, self.serving_cells, self.vpn_server_status,
                         self.vpn_client_status, self.port_status, self.reservations, self.logger,
-                        self.mesh_nodes, self.led_status, self.access_control, self.blocked_devices,
-                        poll_access_control_status=poll_ac_status,
+                        self.mesh_nodes, self.mesh_ap_list, self.led_status, self.access_control,
+                        self.blocked_devices, poll_access_control_status=poll_ac_status,
+                        repeater_status=getattr(self, "repeater_status", None),
                         dhcp_leases=getattr(self, "dhcp_leases", None), slow=False,
                     ),
                 )
@@ -550,8 +656,21 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
             poll_ac_status = (
                 self._access_control_poll_count % ACCESS_CONTROL_STATUS_POLL_EVERY == 1
             )
-            return self._session_request(
-                lambda: collect_status(
+            # Fork: Wi-Fi passwords are slow data too. With a slow interval set, read them on
+            # every slow poll; with it off (every update is slow), keep upstream's every-Nth.
+            poll_wifi_passwords = False
+            # getattr: tests build bare coordinators without __init__.
+            if getattr(self, "wifi_passwords", None) is not None:
+                if not wifi_poll_counted:
+                    wifi_poll_counted = True
+                    self._wifi_password_poll_count += 1
+                poll_wifi_passwords = (
+                    int(getattr(self, "slow_scan_interval_seconds", 0) or 0) > 0
+                    or self._wifi_password_poll_count % WIFI_PASSWORD_POLL_EVERY == 1
+                )
+
+            def collect():
+                collected = collect_status(
                     self.router,
                     self.lte_status,
                     self.serving_cells,
@@ -561,19 +680,41 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                     self.reservations,
                     self.logger,
                     self.mesh_nodes,
+                    self.mesh_ap_list,
                     self.led_status,
                     self.access_control,
                     self.blocked_devices,
                     poll_access_control_status=poll_ac_status,
+                    repeater_status=self.repeater_status,
                     dhcp_leases=getattr(self, "dhcp_leases", None),
-                ),
-            )
+                )
+                if poll_wifi_passwords:
+                    # getattr: tests build bare coordinators without __init__.
+                    skip = getattr(self, "_wifi_password_unsupported", None)
+                    if not isinstance(skip, set):
+                        skip = set()
+                        self._wifi_password_unsupported = skip
+                    # None stops polling: get_wifi is missing or every call raised.
+                    self.wifi_passwords = collect_wifi_passwords(
+                        self.router,
+                        collected[0],
+                        self.logger,
+                        default=self.wifi_passwords,
+                        skip=skip,
+                    )
+                return collected
+
+            return self._session_request(collect)
 
         for attempt in range(retries):
+            if self._should_stop_polling():
+                return
             try:
                 # Hold the router lock only for the authorize/request/logout cycle,
                 # not for inter-attempt backoff, so switch/reboot/SMS can proceed.
                 async with self._lock:
+                    if self._should_stop_polling():
+                        return
                     if self.scan_stopped_at is not None:
                         # scan_pause_minutes == 0 keeps fetching paused until turned
                         # back on manually (no automatic re-enable).
@@ -597,10 +738,12 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                         sms_list,
                         self.reservations,
                         self.mesh_nodes,
+                        self.mesh_ap_list,
                         self.led_status,
                         self.access_control,
                         self.blocked_devices,
                         self.dhcp_leases,
+                        self.repeater_status,
                     ) = await self.hass.async_add_executor_job(update_once)
 
                 if slow:
@@ -623,6 +766,8 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                     error,
                 )
                 if attempt < retries - 1:
+                    if self._should_stop_polling():
+                        return
                     await asyncio.sleep(self.backoff_seconds * (attempt + 1))
 
         if last_error is not None:

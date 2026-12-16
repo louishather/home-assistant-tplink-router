@@ -10,6 +10,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import TPLinkRouterCoordinator
+from .entity_ids import TPLinkStableObjectIdMixin
+from .utils import allowlist_macs, blocked_switch_allowed, normalized_macs
 
 
 def setup_blocked_device_entities(
@@ -24,11 +26,15 @@ def setup_blocked_device_entities(
 
     @callback
     def coordinator_updated() -> None:
+        allowlist = allowlist_macs(entry.data)
+        blocked = normalized_macs(coordinator.blocked_devices)
         macs = [device.macaddr for device in coordinator.status.devices]
         # A blocked device is often offline, so it can be missing from the client list.
         macs += [device.macaddr for device in coordinator.blocked_devices or []]
         new_entities = []
         for mac in macs:
+            if not mac or not blocked_switch_allowed(allowlist, mac, blocked):
+                continue
             key = format_mac(mac)
             if key not in tracked:
                 entity = TPLinkBlockedDeviceSwitch(coordinator, mac)
@@ -44,11 +50,15 @@ def setup_blocked_device_entities(
     coordinator_updated()
 
     # Restore switches of clients that are offline now, so they can still be blocked.
+    allowlist = allowlist_macs(entry.data)
+    blocked = normalized_macs(coordinator.blocked_devices)
     to_restore = []
     for reg_entry in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id):
         if reg_entry.domain != "switch" or not reg_entry.unique_id.startswith(unique_id_prefix):
             continue
         mac = reg_entry.unique_id[len(unique_id_prefix):]
+        if not blocked_switch_allowed(allowlist, mac, blocked):
+            continue
         key = format_mac(mac)
         if key in tracked:
             continue
@@ -58,15 +68,19 @@ def setup_blocked_device_entities(
         async_add_entities(to_restore)
 
 
-class TPLinkBlockedDeviceSwitch(CoordinatorEntity[TPLinkRouterCoordinator], SwitchEntity):
+class TPLinkBlockedDeviceSwitch(
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SwitchEntity
+):
     """On while the device is on the router's Access Control blacklist.
 
     Blocking only edits the blacklist: the router enforces it while Access
     Control is on and in blacklist mode (the "Access Control" switch).
+
+    All clients share translation_key ``blocked``; disambiguate by client device.
     """
 
     _attr_has_entity_name = True
-    _attr_name = "Blocked"
+    _attr_translation_key = "blocked"
     _attr_icon = "mdi:lan-disconnect"
     _attr_entity_category = EntityCategory.CONFIG
     # One switch per client would flood the entity list; users enable the ones they need.

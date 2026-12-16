@@ -11,6 +11,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, CONF_SUPPORT_TRACKER
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .coordinator import TPLinkRouterCoordinator
+from .entity_ids import TPLinkStableObjectIdMixin
 from tplinkrouterc6u import VPN, Connection
 from . import access_control, vpn_client
 
@@ -57,7 +58,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.GUEST_2G, value),
         description=SwitchEntityDescription(
             key="wifi_guest_24g",
-            name="Guest WIFI 2.4G",
+            translation_key="wifi_guest_24g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -67,7 +68,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.GUEST_5G, value),
         description=SwitchEntityDescription(
             key="wifi_guest_5g",
-            name="Guest WIFI 5G",
+            translation_key="wifi_guest_5g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -77,7 +78,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.GUEST_6G, value),
         description=SwitchEntityDescription(
             key="wifi_guest_6g",
-            name="Guest WIFI 6G",
+            translation_key="wifi_guest_6g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -87,7 +88,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.HOST_2G, value),
         description=SwitchEntityDescription(
             key="wifi_24g",
-            name="WIFI 2.4G",
+            translation_key="wifi_24g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -97,7 +98,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.HOST_5G, value),
         description=SwitchEntityDescription(
             key="wifi_5g",
-            name="WIFI 5G",
+            translation_key="wifi_5g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -107,7 +108,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.HOST_6G, value),
         description=SwitchEntityDescription(
             key="wifi_6g",
-            name="WIFI 6G",
+            translation_key="wifi_6g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -117,7 +118,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.HOST_MLO_2G, value),
         description=SwitchEntityDescription(
             key="wifi_mlo_24g",
-            name="WIFI MLO 2.4G",
+            translation_key="wifi_mlo_24g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -127,7 +128,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.IOT_2G, value),
         description=SwitchEntityDescription(
             key="iot_24g",
-            name="IoT WIFI 2.4G",
+            translation_key="iot_24g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -137,7 +138,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.IOT_5G, value),
         description=SwitchEntityDescription(
             key="iot_5g",
-            name="IoT WIFI 5G",
+            translation_key="iot_5g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -147,7 +148,7 @@ STATUS_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.IOT_6G, value),
         description=SwitchEntityDescription(
             key="iot_6g",
-            name="IoT WIFI 6G",
+            translation_key="iot_6g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -161,7 +162,7 @@ MLO_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.HOST_MLO_5G, value),
         description=SwitchEntityDescription(
             key="wifi_mlo_5g",
-            name="WIFI MLO 5G",
+            translation_key="wifi_mlo_5g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -171,7 +172,7 @@ MLO_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_wifi(Connection.HOST_MLO_6G, value),
         description=SwitchEntityDescription(
             key="wifi_mlo_6g",
-            name="WIFI MLO 6G",
+            translation_key="wifi_mlo_6g",
             icon="mdi:wifi",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -184,7 +185,7 @@ VPN_SERVER_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_vpn_server(VPN.OPEN_VPN, value),
         description=SwitchEntityDescription(
             key="openvpn",
-            name="VPN Server - OpenVPN",
+            translation_key="openvpn",
             icon="mdi:vpn",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -194,7 +195,7 @@ VPN_SERVER_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_vpn_server(VPN.PPTP_VPN, value),
         description=SwitchEntityDescription(
             key="pptpvpn",
-            name="VPN Server - PPTP",
+            translation_key="pptpvpn",
             icon="mdi:vpn",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -204,7 +205,7 @@ VPN_SERVER_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_vpn_server(VPN.IPSEC, value),
         description=SwitchEntityDescription(
             key="ipsec",
-            name="VPN Server - IPSec",
+            translation_key="ipsec",
             icon="mdi:vpn",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -217,7 +218,7 @@ VPN_CLIENT_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_vpn_client(value),
         description=SwitchEntityDescription(
             key="vpn_client",
-            name="VPN Client",
+            translation_key="vpn_client",
             icon="mdi:vpn",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -230,7 +231,7 @@ DHCP_SERVER_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_ipv4_dhcps(value),
         description=SwitchEntityDescription(
             key="lan_ipv4_dhcp_enable",
-            name="LAN IPv4 DHCP Server",
+            translation_key="lan_ipv4_dhcp_enable",
             icon="mdi:server-network",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -243,7 +244,7 @@ WAN_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_ewan_connect(value),
         description=SwitchEntityDescription(
             key="ewan_connect",
-            name="E-WAN connect",
+            translation_key="ewan_connect",
             icon="mdi:ethernet",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -256,7 +257,7 @@ ACCESS_CONTROL_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_access_control(value),
         description=SwitchEntityDescription(
             key="access_control",
-            name="Access Control",
+            translation_key="access_control",
             icon="mdi:shield-lock",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -268,7 +269,7 @@ LED_SWITCH_TYPES = (
         method=lambda coordinator, value: coordinator.set_led(value),
         description=SwitchEntityDescription(
             key="led",
-            name="LED",
+            translation_key="led",
             icon="mdi:led-on",
             entity_category=EntityCategory.CONFIG,
         ),
@@ -349,7 +350,7 @@ async def async_setup_entry(
 
 
 class TPLinkRouterSwitch(
-    CoordinatorEntity[TPLinkRouterCoordinator], SwitchEntity
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SwitchEntity
 ):
     _attr_has_entity_name = True
 
@@ -422,7 +423,7 @@ class TPLinkRouterAccessControlSwitch(TPLinkRouterSwitch):
 
 
 class TPLinkRouterScanEntity(
-    CoordinatorEntity[TPLinkRouterCoordinator], SwitchEntity
+    TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SwitchEntity
 ):
     _attr_has_entity_name = True
     entity_description: SwitchEntityDescription
@@ -433,7 +434,7 @@ class TPLinkRouterScanEntity(
         self._attr_device_info = coordinator.device_info
         self.entity_description = SwitchEntityDescription(
             key="scanning",
-            name="Router data fetching",
+            translation_key="scanning",
             icon="mdi:connection",
             entity_category=EntityCategory.CONFIG,
         )

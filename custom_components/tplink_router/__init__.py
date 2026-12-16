@@ -7,9 +7,10 @@ from homeassistant.const import (
     Platform,
 )
 from datetime import datetime
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers.event import async_call_later
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from .const import (
@@ -19,8 +20,10 @@ from .const import (
     CONF_CLIENT_CLASS,
     CONF_SUPPORT_VPN,
     CONF_SUPPORT_TRACKER,
+    CONF_SUPPORT_MESH_CLIENTS,
     CONF_SUPPORT_DHCP_RESERVATIONS,
     CONF_SUPPORT_DHCP_LEASES,
+    CONF_SUPPORT_WIFI_PASSWORDS,
     CONF_SUPPORT_SERVING_CELLS,
     CONF_SCAN_RETRIES,
     CONF_SCAN_BACKOFF,
@@ -42,12 +45,17 @@ from .const import (
 import logging
 from .coordinator import (
     TPLinkRouterCoordinator,
+    collect_mesh_clients,
     collect_mesh_nodes,
+    collect_repeater_status,
+    enrich_status_with_mesh_clients,
     supports_access_control,
     supports_led_control,
 )
+from .device_tracker import MESH_ID_MARKER, async_prune_unlisted_clients, resolve_via_device_id
 from .utils import validate_ipv4_address, validate_mac_address, is_retryable_error
-from homeassistant.helpers import device_registry
+from .wifi_password import async_remove_change_store, collect_wifi_passwords
+from homeassistant.helpers import device_registry, entity_registry
 
 
 def _vol_mac(value: str) -> str:
@@ -103,6 +111,10 @@ PLATFORMS: list[Platform] = [
 
 _LOGGER = logging.getLogger(__name__)
 
+# Seconds to wait after a device deletion before reloading, so deleting several
+# devices in a row costs one reload (and one router login).
+REMOVAL_RELOAD_DELAY = 10
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Construct the device
@@ -111,9 +123,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         host = "http://{}".format(host)
     verify_ssl = entry.data[CONF_VERIFY_SSL] if CONF_VERIFY_SSL in entry.data else False
     support_vpn = entry.data.get(CONF_SUPPORT_VPN, True)
+    support_mesh_clients = entry.data.get(CONF_SUPPORT_MESH_CLIENTS, False)
     support_dhcp_reservations = entry.data.get(CONF_SUPPORT_DHCP_RESERVATIONS, True)
     support_dhcp_leases = entry.data.get(CONF_SUPPORT_DHCP_LEASES, True)
     support_serving_cells = entry.data.get(CONF_SUPPORT_SERVING_CELLS, True)
+    support_wifi_passwords = entry.data.get(CONF_SUPPORT_WIFI_PASSWORDS, False)
 
     try:
         client_class = entry.data.get(CONF_CLIENT_CLASS)
@@ -140,6 +154,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 logger=_LOGGER,
                 verify_ssl=verify_ssl
             )
+
+        wifi_password_unsupported: set[str] = set()
 
         def callback():
             firm = client.get_firmware()
@@ -237,6 +253,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # Probe EasyMesh once so node trackers exist before the first poll.
             # None = unsupported (stop asking); a list (even empty) keeps polling.
             mesh_nodes = collect_mesh_nodes(client, _LOGGER)
+            # Optional: per-AP client lists for ap_name/signal (costly; user opt-in).
+            mesh_ap_list = None
+            if support_mesh_clients:
+                mesh_ap_list = collect_mesh_clients(client, _LOGGER)
+                if mesh_ap_list is not None:
+                    enrich_status_with_mesh_clients(stat, mesh_ap_list)
+
             led_status = None
             if supports_led_control(client):
                 try:
@@ -263,6 +286,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         client.__class__.__name__,
                         err,
                     )
+            # Same contract as LTE: probe get_wifi once in this login. None means
+            # the method is missing or every call raised — do not poll it again
+            # and do not add password sensors. A dict (even empty) keeps polling.
+            wifi_passwords = None
+            if support_wifi_passwords and hasattr(client, "get_wifi"):
+                wifi_passwords = collect_wifi_passwords(
+                    client, stat, _LOGGER, skip=wifi_password_unsupported
+                )
+                if wifi_passwords is None:
+                    _LOGGER.debug(
+                        "TP-Link router %s: get_wifi failed, Wi-Fi password sensors disabled",
+                        client.__class__.__name__,
+                    )
             return (
                 firm,
                 stat,
@@ -274,10 +310,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 sms_list,
                 reservations,
                 mesh_nodes,
+                mesh_ap_list,
                 led_status,
                 access_control,
                 blocked_devices,
                 dhcp_leases,
+                collect_repeater_status(client, _LOGGER),
+                wifi_passwords,
             )
 
         (
@@ -291,10 +330,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             sms_list,
             reservations,
             mesh_nodes,
+            mesh_ap_list,
             led_status,
             access_control,
             blocked_devices,
             dhcp_leases,
+            repeater_status,
+            wifi_passwords,
         ) = await hass.async_add_executor_job(
             TPLinkRouterCoordinator.request, client, callback
         )
@@ -330,10 +372,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                           reservations=reservations,
                                           support_dhcp_reservations=support_dhcp_reservations,
                                           mesh_nodes=mesh_nodes,
+                                          mesh_ap_list=mesh_ap_list,
                                           led_status=led_status,
                                           access_control=access_control,
                                           blocked_devices=blocked_devices,
-                                          dhcp_leases=dhcp_leases)
+                                          dhcp_leases=dhcp_leases,
+                                          repeater_status=repeater_status,
+                                          wifi_passwords=wifi_passwords,
+                                          wifi_password_unsupported=wifi_password_unsupported)
 
     if sms_list is not None:
         coordinator._process_sms_list(sms_list)
@@ -344,16 +390,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Register the router device before platforms so client/mesh via_device_id
     # lookups can resolve the parent (via_device tuples are deprecated).
     device_registry.async_get(hass).async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers=coordinator.device_info["identifiers"],
-        connections=coordinator.device_info.get("connections"),
-        manufacturer=coordinator.device_info.get("manufacturer"),
-        model=coordinator.device_info.get("model"),
-        name=coordinator.device_info.get("name"),
-        sw_version=coordinator.device_info.get("sw_version"),
-        hw_version=coordinator.device_info.get("hw_version"),
-        configuration_url=coordinator.device_info.get("configuration_url"),
+        config_entry_id=entry.entry_id, **coordinator.device_info_kwargs
     )
+
+    # Drop client entities outside the MAC allowlist before platforms restore them.
+    # A device is unlinked only when one of those entities belonged to it.
+    async_prune_unlisted_clients(hass, entry, coordinator)
 
     platforms = list(PLATFORMS)
     if not entry.data.get(CONF_SUPPORT_TRACKER, True):
@@ -368,15 +410,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    # Stop polling before platforms unload so we do not start a new
+    # authorize/request cycle (or retry) while HA is shutting down/reloading.
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        await coordinator.async_stop()
+        if getattr(coordinator, "removal_reload_unsub", None) is not None:
+            coordinator.removal_reload_unsub()
+            coordinator.removal_reload_unsub = None
+
     platforms = list(PLATFORMS)
     if not entry.data.get(CONF_SUPPORT_TRACKER, True):
         platforms.remove(Platform.DEVICE_TRACKER)
     unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
 
     if unload_ok:
-        coordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator = hass.data[DOMAIN].pop(entry.entry_id, None)
         # Fork: free the router's single session if this entry held it
-        if getattr(coordinator, "hold_session", False) is True:
+        if coordinator is not None and getattr(coordinator, "hold_session", False) is True:
             async with coordinator._lock:
                 await hass.async_add_executor_job(coordinator.close_session)
         if not hass.data[DOMAIN]:
@@ -384,6 +435,101 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 if hass.services.has_service(DOMAIN, svc):
                     hass.services.async_remove(DOMAIN, svc)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete what the entry stored on disk once it is removed."""
+    await async_remove_change_store(hass, entry.entry_id)
+
+
+def _device_macs(device_entry: device_registry.DeviceEntry) -> set[str]:
+    """Return the MACs a registry device is known by, in ``format_mac`` form."""
+    macs = {
+        device_registry.format_mac(value)
+        for connection_type, value in device_entry.connections
+        if connection_type == device_registry.CONNECTION_NETWORK_MAC
+    }
+    macs |= {
+        device_registry.format_mac(value)
+        for domain, value in device_entry.identifiers
+        if domain == DOMAIN
+    }
+    return macs
+
+
+def _protected_macs(coordinator: TPLinkRouterCoordinator, config_entry: ConfigEntry) -> set[str]:
+    """MACs whose devices must not be deleted.
+
+    The router, its mesh nodes, clients the router currently reports (they would be
+    re-created on the next poll) and blocked clients (deleting their switch would
+    leave no way to unblock them from Home Assistant). The entry's unique_id is the
+    router's MAC, which keeps the router protected even without a status.
+    """
+    macs: list[str] = [config_entry.unique_id]
+    status = coordinator.status
+    if status is not None:
+        macs.append(status.lan_macaddr)
+        macs.extend(device.macaddr for device in status.devices or [])
+    macs.extend(node.macaddr for node in coordinator.mesh_nodes or [])
+    macs.extend(device.macaddr for device in coordinator.blocked_devices or [])
+    return {device_registry.format_mac(mac) for mac in macs if mac}
+
+
+def _is_mesh_node_device(
+    hass: HomeAssistant, coordinator: TPLinkRouterCoordinator, device_entry: device_registry.DeviceEntry
+) -> bool:
+    """Whether the device has a mesh node tracker.
+
+    Checked in the entity registry because a failed mesh fetch leaves
+    ``coordinator.mesh_nodes`` empty until the next poll.
+    """
+    prefix = f"{coordinator.unique_id}_{DOMAIN}_{MESH_ID_MARKER}"
+    return any(
+        entry.platform == DOMAIN and entry.unique_id.startswith(prefix)
+        for entry in entity_registry.async_entries_for_device(
+            entity_registry.async_get(hass), device_entry.id, include_disabled_entities=True
+        )
+    )
+
+
+@callback
+def _schedule_reload_after_removal(hass: HomeAssistant, coordinator: TPLinkRouterCoordinator,
+                                   entry_id: str) -> None:
+    """Reload once, shortly after the last of a run of device deletions.
+
+    Platforms keep in-memory sets of the MACs they created entities for. Reloading
+    rebuilds them, so a deleted client that connects again gets new entities.
+    """
+    if coordinator.removal_reload_unsub is not None:
+        coordinator.removal_reload_unsub()
+
+    @callback
+    def _reload(_now) -> None:
+        coordinator.removal_reload_unsub = None
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is not None and entry.state is ConfigEntryState.LOADED:
+            hass.config_entries.async_schedule_reload(entry_id)
+
+    coordinator.removal_reload_unsub = async_call_later(hass, REMOVAL_RELOAD_DELAY, _reload)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, config_entry: ConfigEntry, device_entry: device_registry.DeviceEntry
+) -> bool:
+    """Allow deleting a client device the router no longer reports."""
+    coordinator = hass.data.get(DOMAIN, {}).get(config_entry.entry_id)
+    if coordinator is None:
+        return False
+    macs = _device_macs(device_entry)
+    if not macs or macs & _protected_macs(coordinator, config_entry):
+        return False
+    # A non-empty mesh_nodes list is the last successful fetch, so a satellite
+    # missing from it can be deleted. An empty list is a failed fetch (or no
+    # mesh data yet): keep satellites that still have a tracker until the next poll.
+    if not coordinator.mesh_nodes and _is_mesh_node_device(hass, coordinator, device_entry):
+        return False
+    _schedule_reload_after_removal(hass, coordinator, config_entry.entry_id)
+    return True
 
 
 async def async_reload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
@@ -530,6 +676,11 @@ def _async_add_listeners(hass: HomeAssistant, coord: TPLinkRouterCoordinator) ->
 
 
 def _fire_sms_event(hass: HomeAssistant, coord: TPLinkRouterCoordinator) -> None:
+    if not coord.new_sms:
+        return
+    # Same device id the send_sms action takes in `device`, scoped to this entry.
+    mac = getattr(coord.status, "lan_macaddr", None)
+    device_id = resolve_via_device_id(hass, coord.unique_id, mac)
     for sms in coord.new_sms:
         hass.bus.fire(
             EVENT_NEW_SMS,
@@ -537,6 +688,8 @@ def _fire_sms_event(hass: HomeAssistant, coord: TPLinkRouterCoordinator) -> None
                 'sender': sms.sender,
                 'content': sms.content,
                 'received_at': sms.received_at.isoformat(),
+                'device_id': device_id,
+                'config_entry_id': coord.unique_id,
             },
         )
     coord.new_sms = []

@@ -1,5 +1,84 @@
 # Changelog
 
+## [Unreleased] (fork: louishather/home-assistant-tplink-router)
+
+### Changed
+
+- Merged upstream 2.52.1 (library 5.46.0). Upstream's new reads (repeater backhaul, mesh clients, Wi-Fi passwords) run on the fork's slow poll and inside the held login. The DHCP Leases sensor now takes its name from translations; its entity ID stays `sensor.<router>_dhcp_leases`.
+
+## [2.52.1] - 2026-12-16
+
+### Fixed
+
+- Config and options flows no longer crash with `ValueError: unable to serialize schema` before the customization panel. `tracker_allowlist` is a normal string field; MAC parsing runs after submit ([#482](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/482))
+- Offline client and mesh trackers no longer restore `in_zones` / `source_type` / `tracking_type` from the last state. Those belong to `ScannerEntity`; keeping a stale `in_zones: [zone.home]` made `person` prefer the router tracker over GPS after a restart ([#483](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/483))
+
+## [2.52.0] - 2026-12-14
+
+### Added
+
+- Arabic (`ar`) UI translations for config flow, options, services, and entity names ([#480](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/480))
+- Device page Delete removes a client the router no longer reports. The router, clients still in the host list, blocked clients, and mesh nodes from the last successful node list stay. After a failed mesh fetch, a satellite that still has a tracker stays until the next poll ([#229](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/229), [#414](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/414), [#479](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/479))
+- Optional client MAC allowlist (`tracker_allowlist`). Leave it empty to create a device for every client. When it lists addresses, only those clients get a device tracker, Wi-Fi client diagnostic sensors, and a Blocked switch, and other client devices are removed on reload. A client on the blacklist keeps its Blocked switch. Use a stable MAC on this network, because a private or random address changes ([#472](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/472))
+- **EX:** `get_status()` fills `internet_status` (lowercased `connStatusV4`), `conn_type`, `wan_ipv6_enabled`, and `wan_ipv6_addr` from `DEV2_ADT_WAN`. `get_ipv6_status()` is implemented on the EX JSON act path (no longer inherits the MR `WAN_IP_CONN` list crash). IPv6 / `connType` use a separate probe latched by `_ipv6_support` so a missing IPv6 attr does not disable multi-WAN `serviceType` selection. Verified against EX520v field names ([#298](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/298), [#295](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/issues/295)).
+
+### Fixed
+
+- **V1_11:** `authorize()` fetches the RSA public key on every login. These firmwares (Archer AXE75, AX55) generate a new key pair on boot, so a cached key made every later poll fail and counted toward the web UI lockout. Login errors now report a top-level `errorcode` plus `failureCount` / `attemptsAllowed` / `remainTime` when the firmware sends them ([#296](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/issues/296)).
+- **SG:** over HTTPS, a firmware that rejects the encrypted login with `no such callback` and reports `SG CLS L1 STAGE2` / `EU CE RED` (Archer AX72 v1.0 1.4.5) switches that client to a plain form body. HTTP, and certified devices whose encrypted login succeeds, stay on `sign`/`data` ([#267](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/issues/267)).
+
+## [2.51.0] - 2026-12-12
+
+### Added
+
+- Support for Mercusys Halo H50G ([#290](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/290)).
+- Wireless repeater backhaul sensors (`get_repeater_status`): 2.4/5 GHz RSSI and RX/TX rates on the extender device; last successful reading kept across transient poll failures ([#467](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/467))
+- Opt-in Wi-Fi password sensors (`support_wifi_passwords`): one diagnostic sensor per main / guest / IoT network and band from `get_wifi()`, state = last time the name or password changed (the stored time is kept across restarts; a state trigger still sees the sensor appear), attributes `ssid`, `password`, `wifi_qr` (`T:SAE` for WPA3-only). Password and QR stay out of the recorder, the restore state and backups, and remain in the live entity state. A blank key on an encrypted network keeps the last reading. If `get_wifi` is missing or raises, no sensors are added and the method is not polled again; a band that raises on its own is skipped the same way. Read every 10th poll in the regular login session ([#476](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/476))
+- Wi-Fi client diagnostics when `status.devices` reports link fields (band, rates, RSSI, packets, online time): summary count plus opt-in per-client sensors, gated by capability rather than model name ([#467](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/467))
+- `device_id` and `config_entry_id` in the `tplink_router_new_sms` event, so automations can tell which router received an SMS when several are configured ([#434](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/434), [#477](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/477))
+
+### Changed
+
+- Entity display names come from `translation_key` + `translations/*.json` (`entity` section in all locales: ar, en, bg, cs, es, fr, it, ja, nl, pl, pt, sk, sv, tr); hardcoded `name=` / `_attr_name` removed so locales can translate UI names without touching code ([#471](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/471) follow-up)
+- Entity IDs stay English: `suggested_object_id` is pinned to the historical English labels (Flightradar24 [#265](https://github.com/AlexandrErohin/home-assistant-flightradar24/issues/265) pattern). Home Assistant does not rename existing entities; only new registrations use the pinned suggestion
+- Port and VPN client switches use translation placeholders (`{port}`, `{name}`); shared keys (`port_connectivity`, `blocked`, `vpn_server`, …) identify the kind of entity, not a single instance
+
+## [2.50.0] - 2026-12-02
+
+### Added
+
+- Optional EasyMesh client collection (`support_mesh_clients`): poll `get_mesh_clients()` and merge `ap_name` / `signal` onto tracked clients by MAC. Off by default because it costs an extra HTTP request per mesh AP each scan interval ([#468](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/468), [TP-Link-Archer-C6U#286](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/286), [TP-Link-Archer-C6U#270](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/270))
+- Diagnostic `Internet status` sensor from `Status.internet_status` when the router reports it (C6U / SG / AX72 / V1_11 Network Map, C80/MR515 DNS detect, …); created only if non-`None` at setup ([#470](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/470), [TP-Link-Archer-C6U#287](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/287), [TP-Link-Archer-C6U#288](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/288))
+
+### Fixed
+
+- Options flow no longer crashes when opening Configure (`support_mesh_clients` default used missing `data_initial`)
+- Mesh client polling is independent of mesh node polling; uses `MeshApClients` and the same None/list + safe-fetch contract as other optional payloads
+- Setup enriches `status.devices` from the first `get_mesh_clients()` probe so `ap_name`/`signal` appear before the first interval
+- Status sensor tests cover `internet_status` (helper field + include-when-present) so `_status_sensor_types` no longer AttributeErrors after [#470](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/470)
+- **C6U / SG / AX72 / V1_11:** `get_status()` skips BE-series MLO secondary radio rows from `admin/wireless?form=statistics` (locally administered MAC + `UNKNOWN` type while MLO is active), so they no longer inflate `wifi_clients_total` or spawn rotating-MAC trackers; MAC keys are normalized across access-device / game_accelerator / statistics sources; `_map_wire_type` uses `elif` for the `wired` branch. ([HA #416](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/416)).
+- **C5400X:** `TplinkC5400XRouter` accepts a plain local password (RSA PKCS#1 v1.5 via `login?form=login`, like the web UI); web-encrypted values (>= 200 chars) still pass through. `get_client()` after a PKCS#1 C1200 login turns on Traffic Monitor enrich when firmware model/hardware looks like C5400X. ([#252](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/issues/252)).
+- **Provider:** `get_client()` raises `AuthorizeError` when `username` contains `@` (TP-Link ID email), with a hint to use `admin`/`user` and the local password.
+- **C6U / C5400X / C1200:** `request()` reports plain LuCI answers with `errorcode` / `success: false` and no `data` block as `Response with error` (including the `errorcode`), instead of the misleading `Router didn't respond with JSON` ([#159](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/issues/159)).
+
+## [2.49.0] - 2026-11-26
+
+### Added
+
+- Polish (`pl`) UI translations for config flow, options, and services ([#462](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/462))
+- Added LTE info for Archer MR515 1.0 ([HA #437](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/437)).
+- Added support for new firmware  for Archer MR600 v5 ([#281](https://github.com/AlexandrErohin/TP-Link-Archer-C6U/pull/281)).
+- Added Archer NX500 v2.0 to the support list
+
+### Fixed
+
+- LTE RSRQ and SNR units are dB (not dBm); same for serving-cell RSRQ ([#464](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/464))
+- Build `DeviceInfo` without dict-style access (HA 2026.11 dataclass / deprecation in 2026.12) ([#461](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/461))
+- Fixes support for Mercusys MR60X v2.0 ([#460](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/460))
+- Fixes for worker thread ([#459](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/459))
+- Fix for Deco X50-5G Periodic unavailable entities ([#458](https://github.com/AlexandrErohin/home-assistant-tplink-router/pull/458))
+- **C6U / SG:** when merging `smart_network` / `game_accelerator` onto a client already present in the primary access-device lists, `onlineTime` / `online_time` of `0` sets `Device.active = False` (stale wired rows after disconnect via AP, e.g. Archer AX53). ([HA #449](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/449)).
+
 ## [2.48.0-lh.2] - 2026-11-24 (fork: louishather/home-assistant-tplink-router)
 
 ### Added

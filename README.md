@@ -8,7 +8,7 @@
 Home Assistant component for TP-Link and Mercusys routers administration based on the [TP-Link Router API](https://github.com/AlexandrErohin/TP-Link-Archer-C6U)
 
 > [!WARNING]
-> A new router firmware update breaks the compatibility. Please try [this fix](https://github.com/AlexandrErohin/home-assistant-tplink-router/issues/220#issuecomment-3396658175) 
+> A router firmware update can break the integration. First try [re-detecting the API client](#after-firmware-update). If that still fails, open an issue with the router model, hardware and firmware versions. 
 
 > [!WARNING]
 > Please temporarily disable the integration before accessing the router admin page. TP-Link admin page only allows one user at a time. This integration will log you out of the admin page every time it scans for updates (every 30s by default).
@@ -69,8 +69,11 @@ Status sensors (client counts, CPU/memory, WAN/LAN addresses, …) are created o
  - WAN IPv4 Address
  - LAN IPv4 Address
  - DHCP Reservations (count; full lease list in attributes — on routers with `get_ipv4_reservations`, when enabled in options)
-- DHCP Leases (count; current leases with MAC, IP, hostname and lease time in attributes, not recorded — on routers with `get_ipv4_dhcp_leases`, when enabled in options)
+ - DHCP Leases (count; current leases with MAC, IP, hostname and lease time in attributes, not recorded — on routers with `get_ipv4_dhcp_leases`, when enabled in options)
+ - Wireless repeater backhaul: 2.4/5 GHz RSSI and RX/TX PHY rates on the extender's own device when reported
+ - Wi-Fi client count and opt-in per-client link diagnostics (band, RX/TX rate, RSSI, packets, online time) when the router reports those fields on `status.devices` (any model; no model hardcode)
  - Mesh node backhaul (Deco / EasyMesh with backhaul metrics): signal 2.4/5 GHz, RX/TX rate 2.4/5 GHz, internet status — one diagnostic sensor per reported metric, on the mesh node device from the tracker platform (only when device tracking is enabled)
+ - Wi-Fi password (opt-in, routers with `get_wifi`): one diagnostic sensor per main, guest and IoT network, per band. The state is the time the network name or password last changed. Attributes: `ssid`, `password`, `wifi_qr` (`WIFI:T:SAE` for WPA3-only, `WIFI:T:WPA` for WPA2 and mixed WPA2/WPA3, `WIFI:T:WEP` for WEP), `network`, `band`, `enabled`, `hidden`. `password` and `wifi_qr` are in the live entity state, so a dashboard can show them, and they go out on `state_changed`. They are not in the recorder, not in the restore state (`.storage/core.restore_state`) and not in backups. The change time and a salted hash of name and password are stored (`.storage/tplink_router.wifi_password_changes.<entry_id>`, deleted with the integration entry) so a restart still shows the original time. A state trigger still fires when the sensor first appears; ignore `from_state is none` (see the example below). A blank key on an encrypted network keeps the last reading. Sensors are added, and `get_wifi` is called, only when the method exists and the setup read does not raise; if it raises, the method is not polled again. A band that raises on its own is skipped the same way, and the bands that answered stay. Read every 10th poll (~5 minutes at the default 30 s interval) in the same login session as the regular poll. MLO enable switches have no separate `get_wifi` form, so they do not get a password sensor.
 
 For LTE Routers
 - LTE Enabled
@@ -101,6 +104,10 @@ For devices with `get_port_status` (e.g. TL-SG108E, Archer C5400X):
 
 Mesh node trackers appear only when the router reports an EasyMesh (or Deco mesh) network and the installed `tplinkrouterc6u` exposes `get_mesh_nodes`; otherwise nothing is created and nothing is logged. Their attributes reuse the names `ha-tplink-deco` publishes (`device_type`, `device_model`, `connection_type`), so a dashboard or card written for one works for the other. The uplink quality is published as `signal_level`, a 1 to 3 bar level, rather than as `signal`, which for clients is a dBm value.
 
+Extenders with the repeater status API report RSSI in dBm and RX/TX PHY rates in Mbit/s from the extender's perspective. These sensors are independent of EasyMesh and device tracking. Each sensor is added when its metric is first reported and becomes unavailable if the band disconnects or the reading is missing. A transient poll failure keeps the last successful reading.
+
+Routers that fill per-client Wi-Fi link fields on the device list expose a Wi-Fi client count (with a live `clients` attribute) and optional per-client diagnostic sensors. Sensors appear when any client reports diagnostics — not by model name. Per-client sensors need device tracking enabled; enable them from the client device's settings. Link rates are in Mbit/s, RSSI in dBm, and online time in seconds. Per-client sensors become unavailable when the router drops the client from its Wi-Fi list. The reported list can include clients reached through an extender.
+
 On Deco meshes that report per-band backhaul, diagnostic sensors are added to each satellite (and internet status to any node that reports it) for signal and RX/TX rates on 2.4/5 GHz. A sensor is created only after that node reports the metric, so EasyMesh nodes and the main router's empty backhaul fields do not produce always-`unknown` entities. These sensors share the mesh node devices created by the trackers and are skipped when device tracking is disabled in the integration options.
 
 When using multiple routers (for example, a WAN router and a separate access point), you can disable device trackers for the non-AP router in the integration options to avoid duplicate device entries.
@@ -110,6 +117,8 @@ When using multiple routers (for example, a WAN router and a separate access poi
 To find your device - Go to `Developer tools` and search for your MAC address - you’ll find sensor like `device_tracker.YOUR_MAC` or `device_tracker.YOUR_PHONE_NAME`.
 
 Each tracked client gets a device entry linked by MAC (so it can merge with devices from other integrations). Enable "Nest each tracked client under the router device" in the integration options if you also want those client devices nested under the router via `via_device_id`; it's off by default. Turning the option off later does not delete already-created device-registry entries — remove them manually in Devices if you no longer want them.
+
+Optional client MAC allowlist (empty by default) creates a client device, Wi‑Fi client diagnostics and a Blocked switch only for the listed addresses. Leave it empty to track every client. After you save a non-empty list, other client devices from this integration are removed on reload. A client already on the Access Control blacklist keeps its Blocked switch so you can unblock it. Mesh nodes and the router itself are not filtered. Use a stable MAC on this network: a private or random address will change and fall out of the list.
 
 It will also fire Home Assistant event when a device connects to router
 
@@ -157,6 +166,23 @@ All available fields in `trigger.event.data`:
 - traffic_usage
 - signal
 
+#### Wi-Fi password changed
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.tp_link_router_guest_2_4ghz_wi_fi_password
+    not_from: [unavailable, unknown]
+conditions:
+  - condition: template
+    value_template: "{{ trigger.from_state is not none }}"
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      title: Guest Wi-Fi password changed
+      message: "{{ state_attr(trigger.entity_id, 'ssid') }} got a new password at {{ as_local(as_datetime(trigger.to_state.state)).strftime('%H:%M') }}."
+```
+The condition skips the first state after a restart or reload, when Home Assistant has no previous state. `not_from` does not cover that case: the old state is `none`, not `unavailable` or `unknown`. The message leaves the password out on purpose: a push notification passes through an outside service.
+
 #### SMS events only for MR LTE routers
 To receive notifications of receiving a new sms add following lines to your `configuration.yaml` file:
 ```yaml
@@ -165,6 +191,9 @@ automation:
     trigger:
       platform: event
       event_type: tplink_router_new_sms
+    condition:
+      - condition: template
+        value_template: "{{ trigger.event.data.device_id == 'your_router_device_id' }}"
     action:
       service: notify.mobile_app_<device_name>
       data:
@@ -178,6 +207,8 @@ All available fields in `trigger.event.data`:
 - sender
 - content
 - received_at
+- device_id: registry id of the router that received the SMS, the same id the `send_sms` action takes in `device`. `null` when that router is not in the device registry
+- config_entry_id: config entry id of that router
 
 ### Send SMS only for MR LTE routers
 To send SMS add following lines to your automation in yaml:
@@ -262,7 +293,7 @@ You may edit configuration data like:
 4. Scan retries (1–10; default 3) — how many times a failed data poll is retried
 5. Scan backoff (0.1–30s; default 1.0) — delay between retries, grows with each attempt
 6. Wait after a failed update (0–3600s; default 120; fork) — once a poll has failed (after its retries), don't log in again for this long, so a router that has locked out logins can recover. Entities stay unavailable meanwhile; buttons, switches and services still try straight away. `0` = off
-7. Slow poll interval (0–86400s; default 300; fork) — connected devices and router status are read every scan interval; everything else (DHCP reservations and leases, LED, ports, VPN, Access Control, mesh nodes) at most this often, and on the next update after any change made from Home Assistant. `0` = read everything every update
+7. Slow poll interval (0–86400s; default 300; fork) — connected devices and router status are read every scan interval; everything else (DHCP reservations and leases, LED, ports, VPN, Access Control, mesh nodes, mesh clients, repeater backhaul, Wi-Fi passwords) at most this often, and on the next update after any change made from Home Assistant. `0` = read everything every update
 8. Stay logged in between updates (default off; fork) — log in once and keep the session instead of logging in and out on every update, saving the router the login work. TP-Link routers allow one session, and logging in to the router's web page takes it over; Home Assistant notices on its next update and leaves the router alone (see the next option). Buttons, switches and services use the same session.
 9. Minutes to leave the router alone after another login takes over (0–120; default 3; fork; held login only) — no updates, and actions from Home Assistant are refused, so the web page keeps the session while you change settings. Logging out of the web page doesn't shorten the wait.
 10. Scan pause (0–1440 minutes; default 20) — how long "Router data fetching" stays off before auto re-enable (`0` = never auto re-enable)
@@ -271,9 +302,11 @@ You may edit configuration data like:
 13. Include support for VPN server/client (enable/disable VPN status polling and related VPN entities)
 14. Include device trackers (disable for non-AP routers to avoid duplicate entries)
 15. Nest each tracked client under the router device (off by default; clients always get a MAC-linked device; disabling later does not remove already-created device cards)
-16. Include DHCP reservations sensor and add/delete services (default on)
-17. Include DHCP leases sensor (default on)
-18. Include LTE serving cells sensors (default on; disable to skip probing/polling on routers without this feature)
+16. Client MAC allowlist (empty = every client) — only listed MACs get a client device, Wi‑Fi client diagnostics and a Blocked switch; other client devices from this integration are removed on reload; a blacklisted client keeps its Blocked switch; use a stable MAC on this network
+17. Include DHCP reservations sensor and add/delete services (default on)
+18. Include DHCP leases sensor (default on)
+19. Include LTE serving cells sensors (default on; disable to skip probing/polling on routers without this feature)
+20. Read Wi-Fi network names and passwords (default off) — adds the Wi-Fi password sensors above
 
 Transient poll failures (timeouts, dropped connections, session expiry) are retried automatically. Authorization failures (wrong password / HTTP 401) are not retried. A failing SMS mailbox fetch does not fail the whole update.
 An unreachable router during setup fails only that config entry (`Failed to set up`) and does not block other TP-Link Router entries.
@@ -284,6 +317,18 @@ To do that:
 2. Search for `TP-Link Router`, and click on it.
 3. Click on `CONFIGURE`
 4. Edit the options you need and click `SUBMIT`
+
+### <a id="after-firmware-update">After a router firmware update</a>
+
+If the integration stops working after a firmware update (`Failed to set up`, `setup_retry`, authorize / RSA / ECC errors), a reload alone is not enough: the config entry keeps the previously stored API client class.
+
+1. Go to <b>Settings</b> → <b>Devices & services</b> → `TP-Link Router` → <b>Configure</b>.
+2. Click <b>Submit</b> without changing anything (or only fix host / password if needed).
+3. That re-runs auto-detection, writes the new client class and reloads the entry.
+
+Alternatively remove the integration entry, then add the router again. While the old entry still exists, Add aborts as already configured.
+
+If login still fails after that, the library may not support this firmware yet — open an issue with model, hardware and firmware versions (or try rolling the router firmware back when the vendor allows it).
 
 ## <a id="supports">Supported routers</a>
 - [TP-LINK routers](#tplink)
@@ -327,6 +372,7 @@ To do that:
 - Archer BE600 v1.0
 - Archer BE800 v1.0
 - Archer BE805 (v1.0, v1.20)
+- Archer BE9300
 - Archer C1200 (v1.0, v2.0)
 - Archer C2300 (v1.0, v2.0)
 - Archer C24 (1.0, 2.0)
@@ -343,8 +389,10 @@ To do that:
 - Archer GX90 v1.0
 - Archer MR200 (v2, v5, v5.3, v6.0)
 - Archer MR400 V.4.3
+- Archer MR515 1.0
 - Archer MR550 v1
-- Archer MR600 (v1, v2, v3)
+- Archer MR600 (v1, v2, v3, v5.0)
+- Archer NX500 v2.0
 - Archer NX200 (v1.0, v2.0)
 - Archer VR1200v (v1, v2)
 - Archer VR1600v v1
@@ -359,6 +407,7 @@ To do that:
 - CPE210 v2.0
 - CPE220 v3.0
 - Deco BE25 1.0
+- Deco BE65
 - Deco E4R 4.0
 - Deco M4 2.0
 - Deco M4R 2.0
@@ -370,6 +419,7 @@ To do that:
 - Deco X50 v1.3
 - Deco X50-5G (1.20, 2.0)
 - Deco X55 1.0
+- Deco X58-4G
 - Deco X60 V3
 - Deco X90
 - Deco XE75 (v1.0, v2.0)
@@ -386,12 +436,14 @@ To do that:
 - NX510v v1.0
 - NX600 v2.0
 - PGW2440 v1.0
+- RE200 v3.0
 - RE235BE v1.0
 - RE305 4.0
 - RE315 1.0
 - RE330 v1
 - RE365 v1.0
 - RE505X v1.0
+- RE605X v2.0
 - RE700X
 - RE705X v1.0
 - RE813XE v1.6
@@ -428,6 +480,7 @@ To do that:
 - Halo H25BE 1.0
 - Halo H3000x 1.0
 - Halo H47BE 2.0
+- Halo H50G 1.0
 - Halo H60XR 1.0
 - Halo H80X 1.0
 - MB118-4G v1.0
