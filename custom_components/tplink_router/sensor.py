@@ -1138,7 +1138,6 @@ class TPLinkRouterDHCPLeasesSensor(
         }
 
 
-
 class TPLinkRouterMeshNodeSensor(
     TPLinkStableObjectIdMixin, CoordinatorEntity[TPLinkRouterCoordinator], SensorEntity
 ):
