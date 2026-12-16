@@ -1,10 +1,17 @@
+import asyncio
 import logging
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from homeassistant.helpers.device_registry import DeviceInfo
+
+from custom_components.tplink_router.const import CONF_TRACKER_ALLOWLIST, DOMAIN
 from custom_components.tplink_router.device_tracker import (
     TPLinkMeshTracker,
     TPLinkTracker,
+    async_prune_unlisted_clients,
+    async_setup_entry,
     mark_offline_if_expired,
     update_items,
     update_mesh_items,
@@ -80,10 +87,10 @@ def test_device_info_always_includes_mac_when_as_device_disabled():
     tracker._last_hostname = "phone"
     tracker.hass = tracker.coordinator.hass
 
-    info = tracker.device_info
-    assert info["connections"] == {(CONNECTION_NETWORK_MAC, "AA:BB:CC:DD:EE:FF")}
-    assert info["name"] == "phone"
-    assert "via_device_id" not in info
+    assert tracker.device_info == DeviceInfo(
+        connections={(CONNECTION_NETWORK_MAC, "AA:BB:CC:DD:EE:FF")},
+        name="phone",
+    )
 
 
 def test_device_info_uses_via_device_id_when_router_is_registered():
@@ -109,11 +116,11 @@ def test_device_info_uses_via_device_id_when_router_is_registered():
             == "router-device-id"
         )
 
-    assert info is not None
-    assert info["connections"] == {(CONNECTION_NETWORK_MAC, "AA:BB:CC:DD:EE:FF")}
-    assert info["name"] == "phone"
-    assert info["via_device_id"] == "router-device-id"
-    assert "via_device" not in info
+    assert info == DeviceInfo(
+        connections={(CONNECTION_NETWORK_MAC, "AA:BB:CC:DD:EE:FF")},
+        name="phone",
+        via_device_id="router-device-id",
+    )
 
 
 def test_device_info_omits_via_when_parent_not_registered():
@@ -131,9 +138,7 @@ def test_device_info_omits_via_when_parent_not_registered():
     ):
         info = tracker.device_info
 
-    assert info is not None
-    assert "via_device_id" not in info
-    assert "via_device" not in info
+    assert info == DeviceInfo(connections={("mac", "AA:BB:CC:DD:EE:FF")}, name="phone")
 
 
 def test_device_info_uses_existing_registry_name_when_hostname_unknown():
@@ -152,7 +157,7 @@ def test_device_info_uses_existing_registry_name_when_hostname_unknown():
     ):
         info = tracker.device_info
 
-    assert info["name"] == "Oklyn"
+    assert info == DeviceInfo(connections={("mac", "AA:BB:CC:DD:EE:FF")}, name="Oklyn")
     registry.async_get_devices.assert_called_once_with(
         connections={("mac", "AA:BB:CC:DD:EE:FF")},
         config_entry_id="entry-1",
@@ -171,7 +176,9 @@ def test_device_info_falls_back_to_mac_for_new_device_without_hostname():
     ):
         info = tracker.device_info
 
-    assert info["name"] == "AA:BB:CC:DD:EE:FF"
+    assert info == DeviceInfo(
+        connections={("mac", "AA:BB:CC:DD:EE:FF")}, name="AA:BB:CC:DD:EE:FF"
+    )
 
 
 def test_maybe_rename_device_updates_registry_when_hostname_changes():
@@ -589,13 +596,14 @@ def test_mesh_tracker_satellite_gets_its_own_device_linked_to_its_parent():
     ):
         info = tracker.device_info
 
-    assert info["identifiers"] == {("tplink_router", "24-00-00-00-00-02")}
-    assert info["connections"] == {("mac", "24-00-00-00-00-02")}
-    assert info["name"] == "Satellite AX55"
-    assert info["model"] == "Archer AX55"
-    assert info["manufacturer"] == "TP-Link"
-    assert info["via_device_id"] == "parent-device-id"
-    assert "via_device" not in info
+    assert info == DeviceInfo(
+        identifiers={("tplink_router", "24-00-00-00-00-02")},
+        connections={("mac", "24-00-00-00-00-02")},
+        name="Satellite AX55",
+        model="Archer AX55",
+        manufacturer="TP-Link",
+        via_device_id="parent-device-id",
+    )
 
 
 def test_mesh_tracker_multi_hop_parent_is_the_uplink_node_not_the_router():
@@ -614,7 +622,13 @@ def test_mesh_tracker_multi_hop_parent_is_the_uplink_node_not_the_router():
     ):
         info = tracker.device_info
 
-    assert info["via_device_id"] == "uplink-sat-id"
+    assert info == DeviceInfo(
+        identifiers={("tplink_router", "24-00-00-00-00-03")},
+        connections={("mac", "24-00-00-00-00-03")},
+        name="Satellite RE330",
+        manufacturer="TP-Link",
+        via_device_id="uplink-sat-id",
+    )
     registry.async_get_device_by_identifier.assert_any_call(
         ("tplink_router", "24-00-00-00-00-02"), "entry-1"
     )
@@ -638,9 +652,14 @@ def test_mesh_tracker_device_survives_the_node_dropping_out():
     ):
         info = tracker.device_info
 
-    assert info["name"] == "Satellite AX55"
-    assert info["model"] == "Archer AX55"
-    assert info["via_device_id"] == "parent-device-id"
+    assert info == DeviceInfo(
+        identifiers={("tplink_router", "24-00-00-00-00-02")},
+        connections={("mac", "24-00-00-00-00-02")},
+        name="Satellite AX55",
+        model="Archer AX55",
+        manufacturer="TP-Link",
+        via_device_id="parent-device-id",
+    )
     assert tracker.is_connected is False
 
 
@@ -675,3 +694,228 @@ def test_mesh_tracker_can_be_constructed_for_restore_without_a_live_node():
     assert tracker.unique_id == "entry-1_tplink_router_mesh_24-00-00-00-00-02"
     assert tracker.is_connected is False
     assert tracker.extra_state_attributes == {}
+
+
+def test_offline_client_tracker_drops_restored_scanner_managed_attributes():
+    """Restored in_zones would make person treat a not_home scanner as in a zone."""
+    tracker = build_tracker()
+    tracker._restored_attributes = {
+        "connection": "wifi",
+        "band": "5g",
+        "in_zones": ["zone.home"],
+        "source_type": "router",
+        "tracking_type": "connection",
+        "ip_address": "192.168.1.50",
+        "host_name": "phone",
+    }
+
+    attrs = tracker.extra_state_attributes
+    assert attrs == {
+        "connection": "wifi",
+        "band": "5g",
+        "ip_address": "192.168.1.50",
+        "host_name": "phone",
+    }
+    assert "in_zones" not in attrs
+    assert "source_type" not in attrs
+    assert "tracking_type" not in attrs
+    # Hostname/IP restore still uses the full last-state dict.
+    assert tracker._restored_attributes["in_zones"] == ["zone.home"]
+
+
+def test_offline_mesh_tracker_drops_restored_scanner_managed_attributes():
+    tracker = TPLinkMeshTracker.__new__(TPLinkMeshTracker)
+    tracker.coordinator = FakeCoordinator()
+    tracker.node = None
+    tracker._mac = "24-00-00-00-00-02"
+    tracker._name = "Satellite"
+    tracker._is_main_router = False
+    tracker._model = "Archer AX55"
+    tracker._vendor = "TP-Link"
+    tracker._parent_macaddr = "24-00-00-00-00-01"
+    tracker._last_ip_address = ""
+    tracker._restored_attributes = {
+        "status": "disconnected",
+        "device_model": "Archer AX55",
+        "in_zones": ["zone.home"],
+        "source_type": "router",
+        "tracking_type": "connection",
+    }
+
+    attrs = tracker.extra_state_attributes
+    assert attrs == {
+        "status": "disconnected",
+        "device_model": "Archer AX55",
+    }
+    assert "in_zones" not in attrs
+
+
+def test_update_items_skips_macs_outside_allowlist():
+    listed = FakeDevice(macaddr="AA-BB-CC-DD-EE-01", hostname="phone", ip="192.168.1.10", active=True)
+
+    class Status:
+        devices = [listed]
+
+    class Hass:
+        def __init__(self):
+            self.bus = Mock()
+
+    class Coord:
+        def __init__(self):
+            self.status = Status()
+            self.offline_timeout_seconds = 0
+            self.hass = Hass()
+
+    coord = Coord()
+    tracked = {}
+    allowed = {"aa:bb:cc:dd:ee:01", "11:22:33:44:55:66"}
+    update_items(coord, Mock(), tracked, allowed=allowed)
+    assert list(tracked) == ["AA-BB-CC-DD-EE-01"]
+
+    other = FakeDevice(macaddr="AA:BB:CC:DD:EE:02", hostname="guest", ip="192.168.1.11", active=True)
+    new_listed = FakeDevice(
+        macaddr="11:22:33:44:55:66", hostname="laptop", ip="192.168.1.12", active=True
+    )
+    coord.status.devices = [listed, new_listed, other]
+    coord.hass.bus.fire.reset_mock()
+    added = []
+    update_items(coord, added.extend, tracked, allowed=allowed)
+
+    assert "AA:BB:CC:DD:EE:02" not in tracked
+    assert "11:22:33:44:55:66" in tracked
+    assert [entity.mac_address for entity in added] == ["11:22:33:44:55:66"]
+    assert [call.args[0] for call in coord.hass.bus.fire.call_args_list] == [
+        "tplink_router_new_device"
+    ]
+
+
+def test_setup_entry_does_not_restore_clients_outside_the_allowlist():
+    entry_id = "entry1"
+    keep = "aa:bb:cc:dd:ee:01"
+    drop = "aa:bb:cc:dd:ee:02"
+    prefix = f"{entry_id}_{DOMAIN}_"
+
+    class Entry:
+        def __init__(self):
+            self.entry_id = entry_id
+            self.data = {
+                "support_tracker": True,
+                "tracker_as_device": False,
+                CONF_TRACKER_ALLOWLIST: [keep],
+            }
+
+        def async_on_unload(self, _unsub):
+            return None
+
+    class Coord:
+        unique_id = entry_id
+        offline_timeout_seconds = 0
+        mesh_nodes = []
+
+        def __init__(self):
+            self.status = SimpleNamespace(devices=[])
+            self.hass = SimpleNamespace(bus=Mock())
+
+        def async_add_listener(self, _cb):
+            return lambda: None
+
+    keep_entry = SimpleNamespace(domain="device_tracker", unique_id=f"{prefix}{keep}")
+    drop_entry = SimpleNamespace(domain="device_tracker", unique_id=f"{prefix}AA-BB-CC-DD-EE-02")
+    mesh_entry = SimpleNamespace(domain="device_tracker", unique_id=f"{prefix}mesh_{drop}")
+    hass = SimpleNamespace(data={DOMAIN: {entry_id: Coord()}})
+    added = []
+    module = "custom_components.tplink_router.device_tracker"
+    with patch(f"{module}.entity_registry.async_get", return_value=Mock()), patch(
+        f"{module}.entity_registry.async_entries_for_config_entry",
+        return_value=[keep_entry, drop_entry, mesh_entry],
+    ):
+        asyncio.run(async_setup_entry(hass, Entry(), added.extend))
+
+    assert [entity.unique_id for entity in added] == [
+        f"{prefix}{keep}",
+        f"{prefix}mesh_{drop}",
+    ]
+
+
+def _registry_entry(domain, unique_id, entity_id, device_id, config_entry_id):
+    return SimpleNamespace(
+        domain=domain,
+        unique_id=unique_id,
+        entity_id=entity_id,
+        device_id=device_id,
+        config_entry_id=config_entry_id,
+    )
+
+
+def test_prune_removes_unlisted_clients_and_unlinks_empty_devices():
+    entry_id = "entry"
+    prefix = f"{entry_id}_{DOMAIN}_"
+    keep = "aa:bb:cc:dd:ee:01"
+    drop = "aa:bb:cc:dd:ee:02"
+    blocked_mac = "aa:bb:cc:dd:ee:03"
+    entries = [
+        _registry_entry("device_tracker", f"{prefix}{keep}", "device_tracker.keep", "dev-keep", entry_id),
+        _registry_entry(
+            "device_tracker", f"{prefix}AA-BB-CC-DD-EE-02", "device_tracker.drop", "dev-drop", entry_id
+        ),
+        _registry_entry("sensor", f"{prefix}{drop}_rx_rate", "sensor.drop_rx", "dev-drop", entry_id),
+        _registry_entry(
+            "sensor", f"{prefix}{drop}_mesh_rx_rate_2g", "sensor.mesh_rate", "dev-mesh", entry_id
+        ),
+        _registry_entry("device_tracker", f"{prefix}mesh_{drop}", "device_tracker.mesh", "dev-mesh", entry_id),
+        _registry_entry(
+            "device_tracker", f"{prefix}{blocked_mac}", "device_tracker.blocked", "dev-blocked", entry_id
+        ),
+        _registry_entry(
+            "switch", f"{prefix}blocked_{blocked_mac}", "switch.blocked", "dev-blocked", entry_id
+        ),
+        _registry_entry("sensor", f"{prefix}wifi_clients", "sensor.wifi_clients", "dev-router", entry_id),
+        _registry_entry("sensor", "other", "sensor.other", "dev-drop", "other-entry"),
+    ]
+    removed = []
+
+    class Registry:
+        def async_remove(self, entity_id):
+            removed.append(entity_id)
+
+    def for_config_entry(_registry, config_entry_id):
+        return [
+            item for item in entries
+            if item.config_entry_id == config_entry_id and item.entity_id not in removed
+        ]
+
+    def for_device(_registry, device_id, include_disabled_entities=False):
+        assert include_disabled_entities is True
+        return [
+            item for item in entries
+            if item.device_id == device_id and item.entity_id not in removed
+        ]
+
+    class DevReg:
+        def __init__(self):
+            self.updated = []
+
+        def async_update_device(self, device_id, remove_config_entry_id=None):
+            self.updated.append((device_id, remove_config_entry_id))
+
+    dev_reg = DevReg()
+    entry = SimpleNamespace(entry_id=entry_id, data={CONF_TRACKER_ALLOWLIST: [keep]})
+    coordinator = SimpleNamespace(blocked_devices=[SimpleNamespace(macaddr="AA:BB:CC:DD:EE:03")])
+    module = "custom_components.tplink_router.device_tracker"
+    with patch(f"{module}.entity_registry.async_get", return_value=Registry()), patch(
+        f"{module}.entity_registry.async_entries_for_config_entry", for_config_entry
+    ), patch(
+        f"{module}.entity_registry.async_entries_for_device", for_device
+    ), patch(f"{module}.dr.async_get", return_value=dev_reg):
+        async_prune_unlisted_clients(None, entry, coordinator)
+
+    assert removed == ["device_tracker.drop", "sensor.drop_rx", "device_tracker.blocked"]
+    assert dev_reg.updated == [("dev-drop", entry_id)]
+
+
+def test_prune_keeps_every_client_when_allowlist_is_empty():
+    entry = SimpleNamespace(entry_id="entry", data={})
+    module = "custom_components.tplink_router.device_tracker"
+    with patch(f"{module}.entity_registry.async_get") as get_reg:
+        async_prune_unlisted_clients(None, entry, SimpleNamespace(blocked_devices=[]))
+    get_reg.assert_not_called()

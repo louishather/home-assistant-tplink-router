@@ -1,5 +1,8 @@
 {
   "config": {
+    "error": {
+      "invalid_mac": "Enter valid MAC addresses separated by commas or spaces, or leave the field empty."
+    },
     "step": {
       "user": {
         "description": "Entegrasyon ayarları",
@@ -21,13 +24,19 @@
           "support_vpn": "VPN sunucu ve istemci desteğini ekle",
           "support_tracker": "Cihaz izleyicilerini ekle (yinelenmeleri önlemek için erişim noktası olmayan routerlarda devre dışı bırak)",
           "tracker_as_device": "Her izlenen istemciyi yönlendirici cihazının altına yerleştir (varsayılan kapalı; istemciler her zaman MAC ile bağlı bir cihaz alır)",
+          "support_mesh_clients": "EasyMesh istemci ap_name/signal topla (her pollde AP başına ek HTTP isteği)",
           "support_dhcp_reservations": "DHCP rezervasyon sensörünü ve ekleme/silme servislerini dahil et",
-          "support_serving_cells": "LTE serving cells sensörlerini ekle"
+          "support_serving_cells": "LTE serving cells sensörlerini ekle",
+          "support_wifi_passwords": "Read Wi-Fi network names and passwords (main, guest, IoT) every ~5 minutes",
+          "tracker_allowlist": "Only create client devices for these MAC addresses (comma or space separated). Leave empty to track every client. A phone must use a stable MAC on this network, not a private or random address."
         }
       }
     }
   },
   "options": {
+    "error": {
+      "invalid_mac": "Enter valid MAC addresses separated by commas or spaces, or leave the field empty."
+    },
     "step": {
       "init": {
         "description": "Router için parametreleri düzenle.",
@@ -44,8 +53,11 @@
           "scan_pause": "Veri alımının otomatik yeniden açılmasına kadar geçen dakika (0 = asla)",
           "offline_timeout": "Listeden kaybolan cihazın offline olmadan önce 'home' kalacağı saniye (0 = hemen)",
           "tracker_as_device": "Her izlenen istemciyi yönlendirici cihazının altına yerleştir (varsayılan kapalı; istemciler her zaman MAC ile bağlı bir cihaz alır)",
+          "support_mesh_clients": "EasyMesh istemci ap_name/signal topla (her pollde AP başına ek HTTP isteği)",
           "support_dhcp_reservations": "DHCP rezervasyon sensörünü ve ekleme/silme servislerini dahil et",
-          "support_serving_cells": "LTE serving cells sensörlerini ekle"
+          "support_serving_cells": "LTE serving cells sensörlerini ekle",
+          "support_wifi_passwords": "Read Wi-Fi network names and passwords (main, guest, IoT) every ~5 minutes",
+          "tracker_allowlist": "Only create client devices for these MAC addresses (comma or space separated). Leave empty to track every client. A phone must use a stable MAC on this network, not a private or random address."
         }
       }
     }
@@ -139,6 +151,336 @@
           "name": "MAC Adresi",
           "description": "Engeli kaldırılacak cihazın MAC adresi"
         }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "guest_wifi_clients_total": {
+        "name": "Toplam misafir Wi‑Fi istemcileri"
+      },
+      "wifi_clients_total": {
+        "name": "Toplam ana Wi‑Fi istemcileri"
+      },
+      "wired_clients_total": {
+        "name": "Toplam kablolu istemciler"
+      },
+      "iot_clients_total": {
+        "name": "Toplam IoT istemcileri"
+      },
+      "clients_total": {
+        "name": "Toplam istemciler"
+      },
+      "cpu_used": {
+        "name": "CPU kullanımı"
+      },
+      "memory_used": {
+        "name": "Bellek kullanımı"
+      },
+      "conn_type": {
+        "name": "Bağlantı türü"
+      },
+      "wan_ipv4_uptime": {
+        "name": "WAN çalışma süresi"
+      },
+      "wan_ipv4_addr": {
+        "name": "WAN IPv4 adresi"
+      },
+      "lan_ipv4_addr": {
+        "name": "LAN IPv4 adresi"
+      },
+      "wan_ipv6_enabled": {
+        "name": "WAN IPv6 etkin"
+      },
+      "wan_ipv6_addr": {
+        "name": "WAN IPv6 adresi"
+      },
+      "internet_status": {
+        "name": "İnternet durumu"
+      },
+      "lte_enabled": {
+        "name": "LTE etkin"
+      },
+      "lte_connect_status": {
+        "name": "LTE bağlantı durumu"
+      },
+      "lte_network_type": {
+        "name": "LTE ağ türü"
+      },
+      "lte_network_type_info": {
+        "name": "LTE ağ türü bilgisi"
+      },
+      "lte_sim_status": {
+        "name": "LTE SIM durumu"
+      },
+      "lte_sim_status_info": {
+        "name": "LTE SIM durum bilgisi"
+      },
+      "lte_total_statistics": {
+        "name": "LTE toplam istatistikler"
+      },
+      "lte_cur_rx_speed": {
+        "name": "LTE anlık RX hızı"
+      },
+      "lte_cur_tx_speed": {
+        "name": "LTE anlık TX hızı"
+      },
+      "lte_sms_unread_count": {
+        "name": "Okunmamış SMS"
+      },
+      "lte_sig_level": {
+        "name": "LTE sinyal seviyesi"
+      },
+      "lte_rsrp": {
+        "name": "LTE RSRP"
+      },
+      "lte_rsrq": {
+        "name": "LTE RSRQ"
+      },
+      "lte_snr": {
+        "name": "LTE SNR"
+      },
+      "lte_isp_name": {
+        "name": "LTE operatörü"
+      },
+      "cell_active_bands": {
+        "name": "Aktif bantlar"
+      },
+      "cell_nr_band": {
+        "name": "NR bandı"
+      },
+      "cell_nr_arfcn": {
+        "name": "NR-ARFCN"
+      },
+      "cell_nr_dl_bandwidth": {
+        "name": "NR DL bant genişliği"
+      },
+      "cell_nr_dl_freq": {
+        "name": "NR DL frekansı"
+      },
+      "cell_nr_dl_mod": {
+        "name": "NR DL modülasyonu"
+      },
+      "cell_nr_ul_mod": {
+        "name": "NR UL modülasyonu"
+      },
+      "cell_nr_cqi": {
+        "name": "NR CQI"
+      },
+      "cell_nr_ri": {
+        "name": "NR RI"
+      },
+      "cell_nr_num_rbs": {
+        "name": "NR kaynak blokları"
+      },
+      "cell_lte_anchor_band": {
+        "name": "LTE çapa bandı"
+      },
+      "cell_lte_anchor_arfcn": {
+        "name": "LTE çapa E-ARFCN"
+      },
+      "cell_lte_anchor_dl_bandwidth": {
+        "name": "LTE çapa DL bant genişliği"
+      },
+      "cell_lte_anchor_dl_freq": {
+        "name": "LTE çapa DL frekansı"
+      },
+      "cell_lte_anchor_rsrp": {
+        "name": "LTE çapa RSRP"
+      },
+      "cell_lte_anchor_rsrq": {
+        "name": "LTE çapa RSRQ"
+      },
+      "cell_lte_ca_band": {
+        "name": "LTE CA bandı"
+      },
+      "cell_lte_ca_arfcn": {
+        "name": "LTE CA E-ARFCN"
+      },
+      "cell_lte_ca_dl_bandwidth": {
+        "name": "LTE CA DL bant genişliği"
+      },
+      "cell_lte_ca_dl_freq": {
+        "name": "LTE CA DL frekansı"
+      },
+      "cell_lte_ca_rsrp": {
+        "name": "LTE CA RSRP"
+      },
+      "cell_lte_ca_rsrq": {
+        "name": "LTE CA RSRQ"
+      },
+      "openvpn_clients_total": {
+        "name": "Toplam OpenVPN istemcileri"
+      },
+      "pptpvpn_clients_total": {
+        "name": "Toplam PPTP istemcileri"
+      },
+      "dhcp_reservations": {
+        "name": "DHCP rezervasyonları"
+      },
+      "mesh_signal_2g": {
+        "name": "Backhaul sinyali 2.4 GHz"
+      },
+      "mesh_signal_5g": {
+        "name": "Backhaul sinyali 5 GHz"
+      },
+      "mesh_rx_rate_2g": {
+        "name": "Backhaul RX hızı 2.4 GHz"
+      },
+      "mesh_tx_rate_2g": {
+        "name": "Backhaul TX hızı 2.4 GHz"
+      },
+      "mesh_rx_rate_5g": {
+        "name": "Backhaul RX hızı 5 GHz"
+      },
+      "mesh_tx_rate_5g": {
+        "name": "Backhaul TX hızı 5 GHz"
+      },
+      "mesh_internet_status": {
+        "name": "İnternet durumu"
+      },
+      "repeater_2g_rx_rate": {
+        "name": "Tekrarlayıcı RX hızı 2.4GHz"
+      },
+      "repeater_2g_tx_rate": {
+        "name": "Tekrarlayıcı TX hızı 2.4GHz"
+      },
+      "repeater_5g_rx_rate": {
+        "name": "Tekrarlayıcı RX hızı 5GHz"
+      },
+      "repeater_5g_tx_rate": {
+        "name": "Tekrarlayıcı TX hızı 5GHz"
+      },
+      "repeater_2g_rssi": {
+        "name": "Tekrarlayıcı sinyali 2.4GHz"
+      },
+      "repeater_5g_rssi": {
+        "name": "Tekrarlayıcı sinyali 5GHz"
+      },
+      "wifi_clients": {
+        "name": "Wi-Fi istemcileri"
+      },
+      "wifi_client_band": {
+        "name": "Wi-Fi bandı"
+      },
+      "wifi_client_rx_rate": {
+        "name": "Wi-Fi RX bağlantı hızı"
+      },
+      "wifi_client_tx_rate": {
+        "name": "Wi-Fi TX bağlantı hızı"
+      },
+      "wifi_client_signal": {
+        "name": "Wi-Fi RSSI"
+      },
+      "wifi_client_packets_sent": {
+        "name": "Gönderilen paketler"
+      },
+      "wifi_client_packets_received": {
+        "name": "Alınan paketler"
+      },
+      "wifi_client_online_time": {
+        "name": "Çevrimiçi süre"
+      },
+      "port_link_speed": {
+        "name": "Port {port} hızı"
+      },
+      "wifi_password": {
+        "name": "{network} Wi-Fi password",
+        "state_attributes": {
+          "ssid": {
+            "name": "SSID"
+          },
+          "password": {
+            "name": "Password"
+          },
+          "wifi_qr": {
+            "name": "Wi-Fi QR"
+          }
+        }
+      }
+    },
+    "binary_sensor": {
+      "port_connectivity": {
+        "name": "Port {port} bağlantısı"
+      }
+    },
+    "switch": {
+      "wifi_guest_24g": {
+        "name": "Misafir Wi‑Fi 2.4G"
+      },
+      "wifi_guest_5g": {
+        "name": "Misafir Wi‑Fi 5G"
+      },
+      "wifi_guest_6g": {
+        "name": "Misafir Wi‑Fi 6G"
+      },
+      "wifi_24g": {
+        "name": "Wi‑Fi 2.4G"
+      },
+      "wifi_5g": {
+        "name": "Wi‑Fi 5G"
+      },
+      "wifi_6g": {
+        "name": "Wi‑Fi 6G"
+      },
+      "wifi_mlo_24g": {
+        "name": "Wi‑Fi MLO 2.4G"
+      },
+      "wifi_mlo_5g": {
+        "name": "Wi‑Fi MLO 5G"
+      },
+      "wifi_mlo_6g": {
+        "name": "Wi‑Fi MLO 6G"
+      },
+      "iot_24g": {
+        "name": "IoT Wi‑Fi 2.4G"
+      },
+      "iot_5g": {
+        "name": "IoT Wi‑Fi 5G"
+      },
+      "iot_6g": {
+        "name": "IoT Wi‑Fi 6G"
+      },
+      "openvpn": {
+        "name": "VPN sunucusu - OpenVPN"
+      },
+      "pptpvpn": {
+        "name": "VPN sunucusu - PPTP"
+      },
+      "ipsec": {
+        "name": "VPN sunucusu - IPSec"
+      },
+      "vpn_client": {
+        "name": "VPN istemcisi"
+      },
+      "lan_ipv4_dhcp_enable": {
+        "name": "LAN IPv4 DHCP sunucusu"
+      },
+      "ewan_connect": {
+        "name": "E-WAN bağlantısı"
+      },
+      "access_control": {
+        "name": "Erişim kontrolü"
+      },
+      "led": {
+        "name": "LED"
+      },
+      "scanning": {
+        "name": "Yönlendirici veri alımı"
+      },
+      "blocked": {
+        "name": "Engellendi"
+      },
+      "vpn_server": {
+        "name": "VPN sunucusu {name}"
+      },
+      "vpn_device": {
+        "name": "VPN yönlendirme {name}"
+      }
+    },
+    "button": {
+      "reboot": {
+        "name": "Yeniden başlat"
       }
     }
   }

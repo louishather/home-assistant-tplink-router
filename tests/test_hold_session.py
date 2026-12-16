@@ -148,3 +148,17 @@ def test_failed_update_wait_does_not_block_actions():
     coord, router = _held(cooldown_until=datetime.now() + timedelta(seconds=100))
     asyncio.run(coord.reboot())
     router.reboot.assert_called_once()
+
+
+def test_wifi_password_read_uses_the_held_session(monkeypatch):
+    reads = []
+    monkeypatch.setattr(
+        "custom_components.tplink_router.coordinator.collect_wifi_passwords",
+        lambda router, status, logger, default=None, skip=None: reads.append(status) or {},
+    )
+    coord, router = _held(wifi_passwords={}, _wifi_password_poll_count=0)
+    for _ in range(2):
+        asyncio.run(coord._async_update_data())
+    assert reads  # upstream's Wi-Fi password read ran...
+    assert router.authorize.call_count == 1  # ...without a login of its own
+    router.logout.assert_not_called()

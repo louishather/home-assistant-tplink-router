@@ -149,8 +149,8 @@ def test_collect_status_polls_access_control_when_supported():
         router, None, None, None, None, None, None, logging.getLogger("test"),
         access_control=SimpleNamespace(enable=False, mode="blacklist"), blocked_devices=[],
     )
-    assert result[10].enable is True
-    assert [d.macaddr for d in result[11]] == [PHONE]
+    assert result[11].enable is True
+    assert [d.macaddr for d in result[12]] == [PHONE]
 
 
 def test_collect_status_can_skip_access_control_status_poll():
@@ -163,8 +163,8 @@ def test_collect_status_can_skip_access_control_status_poll():
         access_control=last_access, blocked_devices=[],
         poll_access_control_status=False,
     )
-    assert result[10] is last_access
-    assert [d.macaddr for d in result[11]] == [PHONE]
+    assert result[11] is last_access
+    assert [d.macaddr for d in result[12]] == [PHONE]
     router.get_access_control.assert_not_called()
 
 
@@ -173,8 +173,8 @@ def test_collect_status_skips_access_control_when_unsupported():
     router.get_blocked_devices = Mock()
     router.get_access_control = Mock()
     result = collect_status(router, None, None, None, None, None, None, logging.getLogger("test"))
-    assert result[10] is None
     assert result[11] is None
+    assert result[12] is None
     router.get_blocked_devices.assert_not_called()
     router.get_access_control.assert_not_called()
 
@@ -189,8 +189,8 @@ def test_collect_status_keeps_last_access_control_on_failure():
         router, None, None, None, None, None, None, logging.getLogger("test"),
         access_control=last_access, blocked_devices=last_blocked,
     )
-    assert result[10] is last_access
-    assert result[11] is last_blocked
+    assert result[11] is last_access
+    assert result[12] is last_blocked
 
 
 def _live_coordinator(router):
@@ -282,8 +282,9 @@ def test_switches_added_when_access_control_supported():
     assert blocked[PHONE].is_on is False
     assert blocked[PHONE].entity_registry_enabled_default is False
     assert blocked[PHONE].unique_id == f"entry-1_{DOMAIN}_blocked_aa:bb:cc:dd:ee:01"
-    assert blocked[PHONE].device_info["connections"] == {("mac", PHONE)}
-    assert blocked[PHONE].device_info["name"] == "phone"
+    assert blocked[PHONE].device_info == dr.DeviceInfo(
+        connections={("mac", PHONE)}, name="phone"
+    )
 
 
 def test_switches_skipped_without_access_control():
@@ -333,7 +334,7 @@ def test_blocked_switch_prefers_library_mac_and_blacklist_name():
     coordinator = _switch_coordinator(blocked=[_blocked(PHONE, "phone")], devices=[])
     entity = TPLinkBlockedDeviceSwitch(coordinator, "aa:bb:cc:dd:ee:01")
     assert entity._mac == PHONE
-    assert entity.device_info["connections"] == {("mac", PHONE)}
+    assert entity.device_info == dr.DeviceInfo(connections={("mac", PHONE)}, name="phone")
 
     asyncio.run(entity.async_turn_on())
     coordinator.block_device.assert_awaited_once_with(PHONE, "phone")
@@ -527,7 +528,9 @@ async def test_blocked_switch_keeps_existing_device_name(hass):
     )
     entity = TPLinkBlockedDeviceSwitch(coordinator, TV)
     entity.hass = hass
-    assert entity.device_info["name"] == "living room tv"
+    assert entity.device_info == dr.DeviceInfo(
+        connections={("mac", TV)}, name="living room tv"
+    )
 
 
 async def test_blocked_switches_restored_for_offline_clients(hass):
@@ -549,6 +552,7 @@ async def test_blocked_switches_restored_for_offline_clients(hass):
 
 def test_unload_removes_block_services():
     coordinator = Mock()
+    coordinator.async_stop = AsyncMock()
     hass = Mock()
     hass.data = {DOMAIN: {"entry-1": coordinator}}
     hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
@@ -557,6 +561,7 @@ def test_unload_removes_block_services():
     entry.entry_id = "entry-1"
     entry.data = {}
     assert asyncio.run(async_unload_entry(hass, entry)) is True
+    coordinator.async_stop.assert_awaited_once()
     removed = [call.args[1] for call in hass.services.async_remove.call_args_list]
     assert "block_device" in removed
     assert "unblock_device" in removed
