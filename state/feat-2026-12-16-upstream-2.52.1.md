@@ -11,5 +11,9 @@ Merge upstream v2.52.1 into the fork, no version bump (stays 2.48.0-lh.2; releas
 - collect_status tuple order: ... mesh_nodes, mesh_ap_list, led, ac, blocked, dhcp_leases, repeater_status.
 - DHCP Leases sensor: translation_key + stable object id "DHCP Leases" (sensor.*_dhcp_leases), unique_id unchanged.
 
+- Wi-Fi passwords: read on every slow poll when slow_scan_interval > 0; upstream's every-10th otherwise.
+- Fork tests updated for the 15-item tuple; new tests for mesh enrichment on fast polls, Wi-Fi
+  password timing, Wi-Fi read inside the held login, DHCP Leases ids. 303 pass on Python 3.14.
+
 ## Next
-- Fix fork tests (dhcp_leases, slow_scan, hold_session, failure_cooldown), full pytest on 3.14, PR.
+- PR open, waiting for L. Delete this file before merge. Then release 2.52.1-lh.1 separately.
