@@ -50,6 +50,20 @@ from .wifi_password import (
 )
 
 
+# Fork: get_status() extra requests that lean status turns off for good. These are the library's
+# own "supported" flags (C6U family); it sets them to False itself when a router rejects one.
+LEAN_STATUS_OFF_FLAGS = ("_smart_network", "_wan_ipv4_dynamic", "_internet_status")
+# CPU/memory: read on the slow poll only, so the CPU and memory sensors keep working.
+LEAN_STATUS_PERF_FLAG = "_perf_status"
+
+
+def apply_lean_status(router: AbstractRouter) -> None:
+    """Turn off the optional get_status() requests the client has (no-op for other clients)."""
+    for flag in LEAN_STATUS_OFF_FLAGS:
+        if hasattr(router, flag):
+            setattr(router, flag, False)
+
+
 class SessionTakenOver(Exception):
     """Fork: the held login stopped working, most likely because someone else logged in."""
 
@@ -283,6 +297,7 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
             slow_scan_interval_seconds: int = 0,
             hold_session: bool = False,
             yield_minutes: int = 3,
+            lean_status: bool = False,
             reservations: list[IPv4Reservation] | None = None,
             support_dhcp_reservations: bool = True,
             mesh_nodes: list[MeshNode] | None = None,
@@ -321,6 +336,10 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         self._session_used: datetime | None = None
         self.yield_until: datetime | None = None
         self._update_interval_seconds = update_interval
+        # Fork: lean status. _perf_unsupported is set once the router rejects the CPU/memory read
+        # (the library then turns its flag off), so the slow poll stops asking.
+        self.lean_status = lean_status
+        self._perf_unsupported = False
         # list (incl. []) means "ask each poll"; None means the client cannot provide
         # a node list. Setup probes once so entities exist before the first interval.
         self.mesh_nodes: list[MeshNode] | None = mesh_nodes
@@ -472,6 +491,33 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
         # Fork: a change may affect slow data (reservations, LED, access control...): re-read it next poll.
         self.slow_refresh_requested = True
         return result
+
+    def _lean_before_status(self, slow: bool) -> bool:
+        """Lean status: allow the CPU/memory read on slow polls only. Returns whether it's allowed.
+
+        Runs in the executor, just before get_status().
+        """
+        router = self.router
+        if getattr(self, "lean_status", False) is not True or not hasattr(router, LEAN_STATUS_PERF_FLAG):
+            return False
+        apply_lean_status(router)
+        allowed = slow and not getattr(self, "_perf_unsupported", False)
+        setattr(router, LEAN_STATUS_PERF_FLAG, allowed)
+        return allowed
+
+    def _lean_after_status(self, status: Status, perf_allowed: bool) -> None:
+        """Lean status: note a rejected CPU/memory read, and keep the last values between reads."""
+        if getattr(self, "lean_status", False) is not True or not hasattr(self.router, LEAN_STATUS_PERF_FLAG):
+            return
+        if perf_allowed and getattr(self.router, LEAN_STATUS_PERF_FLAG) is False:
+            self._perf_unsupported = True
+        previous = getattr(self, "status", None)
+        if previous is None or status is previous:
+            return
+        if status.cpu_usage is None:
+            status.cpu_usage = previous.cpu_usage
+        if status.mem_usage is None:
+            status.mem_usage = previous.mem_usage
 
     def _slow_due(self) -> bool:
         interval = int(getattr(self, "slow_scan_interval_seconds", 0) or 0)
@@ -642,16 +688,21 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
             # Blacklist every cycle; enable/mode every Nth (get_access_control is 2 reads).
             if not slow:
                 poll_ac_status = False
-                return self._session_request(
-                    lambda: collect_status(
+
+                def collect_fast():
+                    perf_allowed = self._lean_before_status(False)
+                    collected = collect_status(
                         self.router, self.lte_status, self.serving_cells, self.vpn_server_status,
                         self.vpn_client_status, self.port_status, self.reservations, self.logger,
                         self.mesh_nodes, self.mesh_ap_list, self.led_status, self.access_control,
                         self.blocked_devices, poll_access_control_status=poll_ac_status,
                         repeater_status=getattr(self, "repeater_status", None),
                         dhcp_leases=getattr(self, "dhcp_leases", None), slow=False,
-                    ),
-                )
+                    )
+                    self._lean_after_status(collected[0], perf_allowed)
+                    return collected
+
+                return self._session_request(collect_fast)
             self._access_control_poll_count += 1
             poll_ac_status = (
                 self._access_control_poll_count % ACCESS_CONTROL_STATUS_POLL_EVERY == 1
@@ -670,6 +721,7 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                 )
 
             def collect():
+                perf_allowed = self._lean_before_status(True)
                 collected = collect_status(
                     self.router,
                     self.lte_status,
@@ -688,6 +740,7 @@ class TPLinkRouterCoordinator(DataUpdateCoordinator):
                     repeater_status=self.repeater_status,
                     dhcp_leases=getattr(self, "dhcp_leases", None),
                 )
+                self._lean_after_status(collected[0], perf_allowed)
                 if poll_wifi_passwords:
                     # getattr: tests build bare coordinators without __init__.
                     skip = getattr(self, "_wifi_password_unsupported", None)

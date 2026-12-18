@@ -2,6 +2,10 @@
 
 ## [Unreleased] (fork: louishather/home-assistant-tplink-router)
 
+### Added
+
+- Lean status reads option (off by default). On C6U-family routers it skips get_status()'s smart network client list, WAN DHCP state and internet status requests, and reads CPU/memory on the slow poll only, to cut router CPU.
+
 ### Changed
 
 - Merged upstream 2.52.1 (library 5.46.0). Upstream's new reads (repeater backhaul, mesh clients, Wi-Fi passwords) run on the fork's slow poll and inside the held login. The DHCP Leases sensor now takes its name from translations; its entity ID stays `sensor.<router>_dhcp_leases`.

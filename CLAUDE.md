@@ -5,7 +5,8 @@ HACS as a custom repository. It adds a DHCP Leases sensor (`get_ipv4_dhcp_leases
 DHCP dashboard in louishather/haos-vibe, and a wait after a failed update (`failure_cooldown`) for
 routers that lock out logins, and a slow poll interval (`slow_scan_interval`) for everything but
 status/clients, and an optional held login (`hold_session`) that backs off for `yield_minutes`
-when another login takes the session, to cut router CPU. Shared rules for Louis's repos (CI, branches, working
+when another login takes the session, and a lean status option (`lean_status`) that skips
+get_status()'s optional extra requests, to cut router CPU. Shared rules for Louis's repos (CI, branches, working
 pattern) are in haos-vibe's `CONVENTIONS.md`.
 
 - Keep the diff from upstream small so upstream merges stay easy: add, don't restructure.
