@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] (fork: louishather/home-assistant-tplink-router)
+## [2.52.1-lh.1] - 2026-12-17 (fork: louishather/home-assistant-tplink-router)
 
 ### Changed
 
