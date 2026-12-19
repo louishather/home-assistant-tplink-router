@@ -296,17 +296,18 @@ You may edit configuration data like:
 7. Slow poll interval (0–86400s; default 300; fork) — connected devices and router status are read every scan interval; everything else (DHCP reservations and leases, LED, ports, VPN, Access Control, mesh nodes, mesh clients, repeater backhaul, Wi-Fi passwords) at most this often, and on the next update after any change made from Home Assistant. `0` = read everything every update
 8. Stay logged in between updates (default off; fork) — log in once and keep the session instead of logging in and out on every update, saving the router the login work. TP-Link routers allow one session, and logging in to the router's web page takes it over; Home Assistant notices on its next update and leaves the router alone (see the next option). Buttons, switches and services use the same session.
 9. Minutes to leave the router alone after another login takes over (0–120; default 3; fork; held login only) — no updates, and actions from Home Assistant are refused, so the web page keeps the session while you change settings. Logging out of the web page doesn't shorten the wait.
-10. Scan pause (0–1440 minutes; default 20) — how long "Router data fetching" stays off before auto re-enable (`0` = never auto re-enable)
-11. Offline timeout (0–86400 seconds; default 0) — grace period before a missing device tracker goes offline
-12. Verify https
-13. Include support for VPN server/client (enable/disable VPN status polling and related VPN entities)
-14. Include device trackers (disable for non-AP routers to avoid duplicate entries)
-15. Nest each tracked client under the router device (off by default; clients always get a MAC-linked device; disabling later does not remove already-created device cards)
-16. Client MAC allowlist (empty = every client) — only listed MACs get a client device, Wi‑Fi client diagnostics and a Blocked switch; other client devices from this integration are removed on reload; a blacklisted client keeps its Blocked switch; use a stable MAC on this network
-17. Include DHCP reservations sensor and add/delete services (default on)
-18. Include DHCP leases sensor (default on)
-19. Include LTE serving cells sensors (default on; disable to skip probing/polling on routers without this feature)
-20. Read Wi-Fi network names and passwords (default off) — adds the Wi-Fi password sensors above
+10. Lean status reads (default off; fork) — on C6U-family routers (e.g. Archer A7, C6), get_status() makes up to four extra requests every update. This skips three of them for good: the smart network (game accelerator) client list, the WAN DHCP connection state and the internet status, and reads CPU and memory on the slow poll only (the sensors keep their last value in between). Client trackers lose `down_speed`, `up_speed`, `online_time`, `signal` and traffic attributes from that list, a client the router keeps listing after it leaves is no longer marked away by it, and the Internet status sensor and WAN DHCP release/renew state are no longer read. No effect on other router types
+11. Scan pause (0–1440 minutes; default 20) — how long "Router data fetching" stays off before auto re-enable (`0` = never auto re-enable)
+12. Offline timeout (0–86400 seconds; default 0) — grace period before a missing device tracker goes offline
+13. Verify https
+14. Include support for VPN server/client (enable/disable VPN status polling and related VPN entities)
+15. Include device trackers (disable for non-AP routers to avoid duplicate entries)
+16. Nest each tracked client under the router device (off by default; clients always get a MAC-linked device; disabling later does not remove already-created device cards)
+17. Client MAC allowlist (empty = every client) — only listed MACs get a client device, Wi‑Fi client diagnostics and a Blocked switch; other client devices from this integration are removed on reload; a blacklisted client keeps its Blocked switch; use a stable MAC on this network
+18. Include DHCP reservations sensor and add/delete services (default on)
+19. Include DHCP leases sensor (default on)
+20. Include LTE serving cells sensors (default on; disable to skip probing/polling on routers without this feature)
+21. Read Wi-Fi network names and passwords (default off) — adds the Wi-Fi password sensors above
 
 Transient poll failures (timeouts, dropped connections, session expiry) are retried automatically. Authorization failures (wrong password / HTTP 401) are not retried. A failing SMS mailbox fetch does not fail the whole update.
 An unreachable router during setup fails only that config entry (`Failed to set up`) and does not block other TP-Link Router entries.

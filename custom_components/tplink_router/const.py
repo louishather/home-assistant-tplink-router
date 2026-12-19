@@ -18,6 +18,7 @@ CONF_FAILURE_COOLDOWN = "failure_cooldown"
 CONF_SLOW_SCAN_INTERVAL = "slow_scan_interval"
 CONF_HOLD_SESSION = "hold_session"
 CONF_YIELD_MINUTES = "yield_minutes"
+CONF_LEAN_STATUS = "lean_status"
 DEFAULT_USER = "admin"
 DEFAULT_HOST = "http://192.168.0.1"
 DEFAULT_SCAN_RETRIES = 3
@@ -32,6 +33,9 @@ DEFAULT_SLOW_SCAN_INTERVAL = 300
 # alone for this many minutes so its web UI can be used
 DEFAULT_HOLD_SESSION = False
 DEFAULT_YIELD_MINUTES = 3
+# Fork: skip get_status() extra requests (smart network client list, WAN DHCP state, internet
+# status) and read CPU/memory only on the slow poll, to cut router CPU
+DEFAULT_LEAN_STATUS = False
 MAX_SCAN_RETRIES = 10
 MAX_SCAN_BACKOFF = 30.0
 MAX_SCAN_PAUSE = 1440

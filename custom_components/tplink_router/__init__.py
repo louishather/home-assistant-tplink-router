@@ -33,6 +33,8 @@ from .const import (
     DEFAULT_SLOW_SCAN_INTERVAL,
     CONF_HOLD_SESSION,
     DEFAULT_HOLD_SESSION,
+    CONF_LEAN_STATUS,
+    DEFAULT_LEAN_STATUS,
     CONF_YIELD_MINUTES,
     DEFAULT_YIELD_MINUTES,
     CONF_SCAN_PAUSE,
@@ -45,6 +47,7 @@ from .const import (
 import logging
 from .coordinator import (
     TPLinkRouterCoordinator,
+    apply_lean_status,
     collect_mesh_clients,
     collect_mesh_nodes,
     collect_repeater_status,
@@ -154,6 +157,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 logger=_LOGGER,
                 verify_ssl=verify_ssl
             )
+
+        # Fork: lean status skips the optional get_status() reads from setup on, so their
+        # entities (e.g. Internet status) aren't created.
+        if entry.data.get(CONF_LEAN_STATUS, DEFAULT_LEAN_STATUS):
+            apply_lean_status(client)
 
         wifi_password_unsupported: set[str] = set()
 
@@ -366,6 +374,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                               CONF_HOLD_SESSION, DEFAULT_HOLD_SESSION),
                                           yield_minutes=entry.data.get(
                                               CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES),
+                                          lean_status=entry.data.get(
+                                              CONF_LEAN_STATUS, DEFAULT_LEAN_STATUS),
                                           scan_pause_minutes=entry.data.get(CONF_SCAN_PAUSE, DEFAULT_SCAN_PAUSE),
                                           offline_timeout_seconds=entry.data.get(
                                               CONF_OFFLINE_TIMEOUT, DEFAULT_OFFLINE_TIMEOUT),
