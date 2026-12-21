@@ -1,10 +1,12 @@
 # Changelog
 
-## [2.52.1-lh.1] - 2026-12-17 (fork: louishather/home-assistant-tplink-router)
+## [Unreleased] (fork: louishather/home-assistant-tplink-router)
 
 ### Added
 
 - Lean status reads option (off by default). On C6U-family routers it skips get_status()'s smart network client list, WAN DHCP state and internet status requests, and reads CPU/memory on the slow poll only, to cut router CPU.
+
+## [2.52.1-lh.1] - 2026-12-17 (fork: louishather/home-assistant-tplink-router)
 
 ### Changed
 
