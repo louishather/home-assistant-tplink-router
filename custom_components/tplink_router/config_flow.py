@@ -18,6 +18,7 @@ from .const import (
     CONF_FAILURE_COOLDOWN, DEFAULT_FAILURE_COOLDOWN, MAX_FAILURE_COOLDOWN,
     CONF_SLOW_SCAN_INTERVAL, DEFAULT_SLOW_SCAN_INTERVAL, MAX_SLOW_SCAN_INTERVAL,
     CONF_HOLD_SESSION, DEFAULT_HOLD_SESSION, CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES,
+    CONF_LEAN_STATUS, DEFAULT_LEAN_STATUS,
     MAX_YIELD_MINUTES,
 )
 from .coordinator import TPLinkRouterCoordinator
@@ -115,6 +116,10 @@ def _user_schema(data: dict[str, Any] | None = None) -> vol.Schema:
                 CONF_YIELD_MINUTES,
                 default=data.get(CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES),
             ): YIELD_MINUTES_SCHEMA,
+            vol.Optional(
+                CONF_LEAN_STATUS,
+                default=data.get(CONF_LEAN_STATUS, DEFAULT_LEAN_STATUS),
+            ): cv.boolean,
             vol.Optional(
                 CONF_SCAN_PAUSE,
                 default=data.get(CONF_SCAN_PAUSE, DEFAULT_SCAN_PAUSE),
@@ -303,6 +308,10 @@ class OptionsFlow(config_entries.OptionsFlowWithConfigEntry):
                     CONF_YIELD_MINUTES,
                     default=data.get(CONF_YIELD_MINUTES, DEFAULT_YIELD_MINUTES),
                 ): YIELD_MINUTES_SCHEMA,
+                vol.Optional(
+                    CONF_LEAN_STATUS,
+                    default=data.get(CONF_LEAN_STATUS, DEFAULT_LEAN_STATUS),
+                ): cv.boolean,
                 vol.Optional(
                     CONF_SCAN_PAUSE,
                     default=data.get(CONF_SCAN_PAUSE, DEFAULT_SCAN_PAUSE),
